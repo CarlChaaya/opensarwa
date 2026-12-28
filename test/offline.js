@@ -398,7 +398,8 @@ async function fixture(context,options) {
           (process.env.TEST_CHANGED_MENU?'homeMarkup.replace("Sarwa Trade","Sarwa Save")':'homeMarkup')+'};'+
           'document.getElementById("go-history").onclick=()=>showTrade("/trade/transactions",'+JSON.stringify(views['/trade/transactions'])+');}'+
           'addEventListener("popstate",()=>{'+(cashReturn==='redirect'?'history.replaceState(null,"","/trade/other");':'')+
-          'if(location.pathname==="/trade")showTrade(null,'+JSON.stringify(views['/trade'])+');});'+
+          (cashReturn==='replace'?'history.replaceState(null,"","/trade");':'')+
+          'if(location.pathname==="/trade")setTimeout(()=>showTrade(null,'+JSON.stringify(views['/trade'])+'),120);});'+
           'document.getElementById("go-trade").onclick=()=>{showTrade("/trade",'+JSON.stringify(views['/trade'])+');'+
           'document.querySelector("section button").onclick=()=>{'+openCash+'}}</script>';
       }

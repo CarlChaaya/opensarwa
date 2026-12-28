@@ -560,12 +560,24 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         const previous=nav.entries()[index];
         if (!previous?.sameDocument || previous.url!==url) return 'unsupported';
         try { await nav.back().finished; } catch { return 'rejected'; }
-        // A synchronous popstate handler may replace the restored entry.
+        // replaceState can replace the JS object while keeping its entry
+        // key. Require the same position, exact address and navigation key.
         await new Promise(resolve=>setTimeout(resolve,0));
-        return nav.currentEntry===previous && location.href===url ? 'restored' : 'rejected';
+        return nav.currentEntry?.index===index && nav.currentEntry.key===previous.key &&
+          location.href===url ? 'restored' : 'rejected';
       },{index:entry,url:tradeURL});
       if (returned==='rejected' || (returned==='restored' && page.url()!==tradeURL) || rejected) {
         throw new Blocked(rejected || 'unverified_address');
+      }
+      if (returned==='restored') {
+        // The URL may be restored one render before the app restores its
+        // menu. Wait only for visibility; openSection still validates it.
+        const target={name:history?'Transactions':'Home',exact:true};
+        const menu=page.getByRole('button',target).or(page.getByRole('tab',target));
+        await menu.first().waitFor({state:'visible',timeout:1500}).catch(error=>{
+          if (error.name!=='TimeoutError') throw error;
+        });
+        if (page.url()!==tradeURL || rejected) throw new Blocked(rejected || 'unverified_address');
       }
     }
     pending=homeAddress ?? (history ? tradeURL+'/transactions' : tradeURL);

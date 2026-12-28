@@ -1069,7 +1069,7 @@ test('Cash Breakdown returns only to the preceding Trade document before using i
   const fixture={TEST_PAGE:'combined',TEST_TRADE_NAV:'mixed'};
   await command(['login'],fixture);
   try {
-    for (const [name,args] of [['activity',['portfolio','--activity-limit','1']],['home',['cash']],['intervening',['cash']]]) {
+    for (const [name,args] of [['replace',['portfolio','--activity-limit','1']],['activity',['portfolio','--activity-limit','1']],['home',['cash']],['intervening',['cash']]]) {
       const log=join(home,'cash-back-'+name);
       const {data}=await command(args,{...fixture,TEST_CASH_RETURN:name,TEST_LOG:log});
       assert.equal(data.visible_cash_total.amount,'26.00');
