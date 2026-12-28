@@ -8,8 +8,23 @@ import { account, dashboard, section } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
+const launchTemporary = chromium.launch.bind(chromium);
+chromium.launch = async options => {
+  assert.equal(process.argv[2],'verify');
+  assert.equal(options.ignoreDefaultArgs,undefined);
+  const browser = await launchTemporary({...options,headless:true,chromiumSandbox:false});
+  const create = browser.newContext.bind(browser);
+  browser.newContext = async settings => {
+    assert.equal(settings.storageState,undefined);
+    const context = await create({...settings,offline:true});
+    await fixture(context,{headless:false,temporary:true});
+    return context;
+  };
+  return browser;
+};
 const launch = chromium.launchPersistentContext.bind(chromium);
 chromium.launchPersistentContext = async (profile, options) => {
+  assert.notEqual(process.argv[2],'verify');
   assert.ok(['browser','browser-next'].some(slot => profile === join(home, '.opensarwa', slot)));
   if (process.env.TEST_PAGE === 'startup') throw new Error('PRIVATE startup');
   if (process.env.TEST_STALL) {
@@ -19,6 +34,10 @@ chromium.launchPersistentContext = async (profile, options) => {
   const context = await launch(profile, {
     headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false
   });
+  return fixture(context,options);
+};
+
+async function fixture(context,options) {
   const address = new URL('/dashboard', loginURL).href;
   if (process.env.TEST_PAGE === 'timeout') {
     context.pages()[0].goto = async () => { throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'}); };
@@ -38,7 +57,8 @@ chromium.launchPersistentContext = async (profile, options) => {
       const home = '/home?initial=false';
       const path = new URL(url).pathname;
       const origin = new URL(loginURL).origin;
-      if (!options.headless && url !== loginURL) return route.abort();
+      if (!options.headless && !options.temporary && url !== loginURL) return route.abort();
+      if (options.temporary && url !== loginURL && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
       if (options.headless && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
       const views = {
         '/home': '<div><span>Overall balance</span><span>$51.00</span><span>Earnings</span><span>$1.00</span><span>Returns</span></div>' +
@@ -86,9 +106,9 @@ chromium.launchPersistentContext = async (profile, options) => {
     return route.fulfill({ contentType: 'text/html', body, status: Number(process.env.TEST_STATUS ?? 200) });
   });
   return context;
-};
+}
 
-if (process.argv[2] === 'login') {
+if (['login','verify'].includes(process.argv[2])) {
   process.stdin.isTTY = true;
   process.stderr.isTTY = true;
 }

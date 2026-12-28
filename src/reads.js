@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import { account, accountView } from './accounts.js';
 import { decimal, id, input, money, operation, valuationTime, visibility } from './contracts.js';
-import { readAccounts } from './session.js';
-import { reconcilePositions } from './values.js';
+import { positionCheck, readAccounts } from './session.js';
 
 const source = z.enum(['home','dashboard','invest','trade']);
 const fields = ['cash','unsettled_cash','net_deposits','invested_value','buying_power','available_to_withdraw','fees','earnings'];
@@ -65,10 +64,8 @@ export const positions = operation({
   async execute({account}) {
     const result = await readAccounts('positions',account);
     return {retrieved_at:new Date().toISOString(), accounts:result.accounts.map(a => {
-      const matched = reconcilePositions(a,true);
-      let reconciliation = 'insufficient_evidence';
-      if (matched === true) reconciliation = a.rechecked ? 'matched_after_refresh' : 'matched';
-      if (matched === false) reconciliation = a.balanceChanged ? 'balance_changed' : 'mismatch';
+      const reconciliation = positionCheck(a);
+      const matched = reconciliation === 'insufficient_evidence' ? null : reconciliation.startsWith('matched');
       return {
         id:a.alias, source:origin(a,result), valuation_time:a.valuation_time, cash:a.cash, balance:a.balance,
         positions:a.positions, positions_reconciled:matched, reconciliation,

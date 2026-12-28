@@ -10,6 +10,8 @@ Use a private OS account on a computer you control. Enter sign-in details and ve
 
 ## Storage and revocation
 
+Use `opensarwa verify --confirm-permission` for a one-time check. It uses a [nonpersistent browser context](https://playwright.dev/docs/api/class-browsercontext) without reading or updating an approved profile. It returns verification results only. On macOS, cancel an unexpected Keychain prompt and avoid [resetting your default Keychain](https://support.apple.com/en-euro/guide/keychain-access/kyca2429/mac).
+
 The private directory `~/.opensarwa` contains an approval, inventory fingerprint, alias key, operation lock and a dedicated Chromium profile. Chromium can retain session material and site caches. Reauthorization stages a fresh profile in the inactive slot (`browser` or `browser-next`). A successful approval atomically changes the active slot. A cancelled replacement discards the staged profile. A process interruption can leave an inactive slot until cleanup.
 
 Keep the directory outside backups, synchronization, project files and logs. Stop using the connector and run `opensarwa disconnect` when access should end. Local disconnect removes both slots, including interrupted setup state. Sign out or revoke the session with the provider separately.

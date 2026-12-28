@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { disconnect, doctor, login, review, snapshot, status } from './session.js';
+import { disconnect, doctor, login, review, snapshot, status, verify } from './session.js';
 import { accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
 import { details, positions, activities } from './reads.js';
@@ -14,6 +14,7 @@ const operations = [accounts, details, positions, activities];
 const help = `opensarwa demo --format table
 opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper]
 opensarwa browser install [--dry-run]
+opensarwa verify --guided | verify --confirm-permission
 opensarwa mcp --demo
 opensarwa accounts list [--format table | --schema]
 opensarwa accounts get --account <id>
@@ -76,6 +77,9 @@ async function dispatch(args) {
   if (args[0] === 'portfolio' && args[1] === 'history') throw new Blocked('unsupported_view');
   if (args.length === 2 && args[0] === 'login' && args[1] === '--guided') return login(true);
   if (args.length === 2 && args[0] === 'login' && args[1] === '--confirm-permission') return login();
+  if (args.length === 2 && args[0] === 'verify' && ['--guided','--confirm-permission'].includes(args[1])) {
+    return verify(args[1] === '--guided');
+  }
   if (args.length === 1) {
     if (args[0] === 'demo') return demo();
     if (args[0] === 'doctor') return doctor();

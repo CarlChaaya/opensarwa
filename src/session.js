@@ -77,12 +77,24 @@ export async function disconnect() {
 }
 
 async function browser(slot, interactive, work) {
-  const profile = join(directory,slot);
   if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
   const { chromium } = await import('playwright');
-  const context = await chromium.launchPersistentContext(profile, {
-    headless: !interactive, channel: 'chromium', acceptDownloads: false,
-    serviceWorkers: 'block', chromiumSandbox: true,
+  const options = {headless:!interactive, channel:'chromium', chromiumSandbox:true};
+  const isolation = {acceptDownloads:false, serviceWorkers:'block'};
+  if (!slot) {
+    // No saved session: keep Playwright's isolated browser defaults and
+    // put the entire check in one nonpersistent browser context.
+    const instance = await chromium.launch(options).catch(() => { throw new Blocked('browser_unavailable'); });
+    try {
+      const context = await instance.newContext(isolation);
+      const page = await context.newPage();
+      context.on('page', other => { void other.close().catch(() => {}); });
+      try { return await work(page); }
+      finally { await context.close(); }
+    } finally { await instance.close(); }
+  }
+  const context = await chromium.launchPersistentContext(join(directory,slot), {
+    ...options, ...isolation,
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain']
   }).catch(() => { throw new Blocked('browser_unavailable'); });
   try {
@@ -99,7 +111,7 @@ function inventory(snapshot) {
 }
 
 async function openPage(page, address) {
-  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:12_000 }).catch(error => {
+  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:address === loginURL ? 45_000 : 12_000 }).catch(error => {
     if (error.name === 'TimeoutError') throw new Blocked('timeout');
     throw error;
   });
@@ -123,9 +135,62 @@ async function macApproval(stage, signal, products = []) {
   if (choice !== 0 || signal.aborted) throw new Blocked('approval_cancelled');
 }
 
-export async function login(guided = false) {
+async function authorize(page, guided, once) {
+  const terminal = guided ? null : createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
+  const cancel = new AbortController();
+  terminal?.on('SIGINT', () => cancel.abort());
+  terminal?.on('close', () => cancel.abort());
+  const ask = prompt => terminal.question(prompt, { signal: cancel.signal });
+  try {
+    page.on('close', () => cancel.abort());
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
+        cancel.abort();
+        void page.close().catch(() => {});
+      }
+    });
+    await openPage(page, loginURL);
+    if (new URL(page.url()).origin !== new URL(loginURL).origin) throw new Blocked('unverified_address');
+    if (guided) {
+      // Never race manual login or an OTP page. No DOM reads during sign-in.
+      try {
+        await waitForOverview(page);
+      } catch {
+        throw new Blocked(cancel.signal.aborted ? 'approval_cancelled' : 'sign_in_required');
+      }
+      await macApproval(once ? 'review-once' : 'review', cancel.signal);
+    } else {
+      await ask('Sign in only in the Sarwa browser. When all accounts are visible, press Enter here. ');
+    }
+    if (page.url() === loginURL) throw new Blocked('sign_in_required');
+    const address = dashboardURL(page.url());
+    const key = randomBytes(32).toString('hex');
+    const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
+    const products = snapshot.accounts.map(a => a.product + ' (' + a.ownership + ')');
+    if (guided) {
+      await macApproval(once ? 'approve-once' : 'approve', cancel.signal, products);
+    } else {
+      const confirm = await ask(
+        'Detected ' + products.length + ' accounts — ' + products.join(', ') +
+        '\nType YES only if these cover your authorized accounts and you approve ' +
+        (once ? 'one check of balances, positions and activity. ' : 'recurring reads. '));
+      if (confirm !== 'YES') throw new Blocked('approval_cancelled');
+    }
+    if (cancel.signal.aborted || page.isClosed() || page.url() !== address) throw new Blocked('approval_cancelled');
+    return { address, key, inventory: inventory(snapshot) };
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Blocked('approval_cancelled');
+    throw error;
+  } finally { terminal?.close(); }
+}
+
+function requireOperator(guided) {
   if (guided && process.platform !== 'darwin') throw new Blocked('terminal_required');
   if (!guided && (!process.stdin.isTTY || !process.stderr.isTTY)) throw new Blocked('terminal_required');
+}
+
+export async function login(guided = false) {
+  requireOperator(guided);
   if (!managed()) {
     mkdirSync(directory, { mode: 0o700 });
     writeFileSync(marker, '', privateFile);
@@ -139,58 +204,13 @@ export async function login(guided = false) {
     removeProfile(slot);
     mkdirSync(join(directory,slot), {mode:0o700});
     let committed = false;
-    const terminal = guided ? null : createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
-    const cancel = new AbortController();
-    terminal?.on('SIGINT', () => cancel.abort());
-    terminal?.on('close', () => cancel.abort());
-    const ask = prompt => terminal.question(prompt, { signal: cancel.signal });
     try {
-      const state = await browser(slot, true, async page => {
-        page.on('close', () => cancel.abort());
-        page.on('framenavigated', frame => {
-          if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
-            cancel.abort();
-            void page.close().catch(() => {});
-          }
-        });
-        await openPage(page, loginURL);
-        if (new URL(page.url()).origin !== new URL(loginURL).origin) throw new Blocked('unverified_address');
-        if (guided) {
-          // Never race manual login or an OTP page. No DOM reads during sign-in.
-          try {
-            await waitForOverview(page);
-          } catch {
-            throw new Blocked(cancel.signal.aborted ? 'approval_cancelled' : 'sign_in_required');
-          }
-          await macApproval('review', cancel.signal);
-        } else {
-          await ask('Sign in only in the Sarwa browser. When all accounts are visible, press Enter here. ');
-        }
-        if (page.url() === loginURL) throw new Blocked('sign_in_required');
-        const address = dashboardURL(page.url());
-        const key = randomBytes(32).toString('hex');
-        const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
-        const products = snapshot.accounts.map(a => a.product + ' (' + a.ownership + ')');
-        if (guided) {
-          await macApproval('approve', cancel.signal, products);
-        } else {
-          const confirm = await ask(
-            'Detected ' + products.length + ' accounts — ' + products.join(', ') +
-            '\nType YES only if these cover your authorized accounts and you approve recurring reads. ');
-          if (confirm !== 'YES') throw new Blocked('approval_cancelled');
-        }
-        if (cancel.signal.aborted || page.isClosed() || page.url() !== address) throw new Blocked('approval_cancelled');
-        return { address, key, inventory: inventory(snapshot) };
-      });
+      const state = await browser(slot,true,page => authorize(page,guided,false));
       atomicWrite(grant, {...state,slot});
       committed = true;
       if (current) removeProfile(current.slot);
       return status();
-    } catch (error) {
-      if (error.name === 'AbortError') throw new Blocked('approval_cancelled');
-      throw error;
     } finally {
-      terminal?.close();
       if (!committed) removeProfile(slot);
     }
   });
@@ -232,109 +252,144 @@ export async function readAccounts(scope, alias) {
   return exclusive(async () => {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
-    return browser(state.slot, false, async page => {
-      // Allow one main-frame GET per requested view. Never follow a site link
-      // or accept a destination from the caller or dashboard text.
-      let pending, rejected;
-      async function visit(address) {
-        if (rejected) throw new Blocked(rejected);
-        pending = address;
-        await openPage(page, address);
-        if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
-      }
-      await page.context().route('**/*', route => {
-        const request = route.request();
-        if (!request.isNavigationRequest()) return route.fallback();
-        // Embedded help and analytics frames aren't account views. Keep them
-        // blocked without confusing them with attempts to replace the main page.
-        let frame;
-        try { frame = request.frame(); } catch { /* initial popup */ }
-        if (frame?.parentFrame()) return route.abort();
-        if (frame === page.mainFrame() && request.method() === 'GET' && request.url() === pending) {
-          pending = undefined;
-          return route.fallback();
-        }
-        rejected = request.url() === loginURL ? 'sign_in_required' : 'unverified_address';
-        return route.abort();
-      });
-      try {
-        await visit(state.address);
-        const selectTable = alias && (scope === 'positions' || scope === 'activity');
-        let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope);
-        if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
-        const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
-        if (alias) {
-          const target = result.accounts.findIndex(a => a.alias === alias);
-          if (target < 0) throw new Blocked('account_not_found');
-          // The fallback layout can contain every account's tables on one page.
-          // Verify the index again after extracting just the selected panel.
-          if (selectTable && !result.inventory.home_balance_reconciled) {
-            result = await readDashboard(page, state.address, state.key, undefined, scope, target);
-            if (inventory(result) !== state.inventory || result.accounts[target]?.alias !== alias) {
-              throw new Blocked('inventory_changed');
-            }
-          }
-          result.accounts = [result.accounts[target]];
-        }
-        if (scope === 'accounts') return result;
-        if (!result.inventory.home_balance_reconciled) return result;
-        const investments = result.accounts.filter(a => a.product === 'Invest');
-        for (const [i, account] of investments.entries()) {
-          if (i) {
-            await visit(state.address);
-            const again = await readDashboard(page, state.address, state.key, undefined, 'accounts');
-            if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
-          }
-          await readPortfolio(page, account, state.key, scope);
-          if (scope !== 'snapshot') account.source = 'invest';
-        }
-        const trades = result.accounts.filter(a => a.product === 'Trade');
-        if (tradeCount === 1 && trades.length === 1) {
-          const [account] = trades;
-          if (scope !== 'snapshot') account.source = 'trade';
-          if (scope !== 'activity') {
-            await visit('https://www.sarwa.co/trade');
-            const holdings = await readTrade(page, undefined, scope === 'details',
-              scope === 'positions' ? account.balance : undefined);
-            if (holdings?.cash) account.cash = holdings.cash;
-            if (holdings?.positions?.length) account.positions = holdings.positions;
-          }
-          if (scope === 'activity' || scope === 'snapshot') {
-            await visit('https://www.sarwa.co/trade/transactions');
-            const report = await readActivity(page, undefined, true);
-            if (report?.rows?.length) account.activity = report.rows;
-            if (scope === 'activity') account.activityReport = report;
-          }
-        }
-        // Only on a disagreement, recheck the approved overview once.
-        // The later provider balance is authoritative even if it still differs.
-        if (scope === 'positions') {
-          const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
-          if (mismatches.length) {
-            await visit(state.address);
-            const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');
-            if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
-              throw new Blocked('inventory_changed');
-            }
-            for (const account of mismatches) {
-              const latest = fresh.accounts.find(a => a.alias === account.alias);
-              account.balanceChanged = latest.balance.amount !== account.balance.amount;
-              account.balance = latest.balance;
-              account.valuation_time = latest.valuation_time;
-              account.rechecked = true;
-            }
-          }
-        }
-        for (const account of result.accounts) {
-          for (const name of ['cash','net_deposits','positions','activity']) {
-            if (account[name]) account.coverage[name] = Array.isArray(account[name]) ? 'visible_rows_only' : 'visible';
-          }
-          if (scope === 'snapshot') account.positions_reconciled = reconcilePositions(account);
-        }
-        return result;
-      } finally {
-        if (rejected) throw new Blocked(rejected);
-      }
-    });
+    return browser(state.slot,false,page => readApproved(page,state,scope,alias));
   });
+}
+
+export function positionCheck(a) {
+  const matched = reconcilePositions(a,true);
+  if (matched === true) return a.rechecked ? 'matched_after_refresh' : 'matched';
+  if (matched === false) return a.balanceChanged ? 'balance_changed' : 'mismatch';
+  return 'insufficient_evidence';
+}
+
+export async function verify(guided = false) {
+  requireOperator(guided);
+  return browser(null,true,async page => {
+    const state = await authorize(page,guided,true);
+    const positions = await readApproved(page,state,'positions');
+    const activity = await readApproved(page,state,'activity');
+    return {
+      status:'checked', session:'closed',
+      home_balance_reconciled:positions.inventory.home_balance_reconciled ?? null,
+      home_earnings_reconciled:positions.inventory.home_earnings_reconciled ?? null,
+      checks:positions.accounts.map(a => {
+        const events = activity.accounts.find(row => row.alias === a.alias);
+        return {
+          source:a.source ?? 'overview',
+          positions:positionCheck(a),
+          activity:events.activity?.length ? 'visible' : 'unknown',
+          ambiguous:events.activity?.some(row => row.indistinguishable) ?? null,
+          unsupported:events.activityReport?.unsupported == null ? null : events.activityReport.unsupported > 0
+        };
+      })
+    };
+  });
+}
+
+async function readApproved(page,state,scope,alias) {
+  // Allow one main-frame GET per requested view. Never follow a site link
+  // or accept a destination from the caller or dashboard text.
+  let pending, rejected;
+  async function visit(address) {
+    if (rejected) throw new Blocked(rejected);
+    pending = address;
+    await openPage(page, address);
+    if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
+  }
+  const guard = route => {
+    const request = route.request();
+    if (!request.isNavigationRequest()) return route.fallback();
+    // Embedded help and analytics frames aren't account views. Keep them
+    // blocked without confusing them with attempts to replace the main page.
+    let frame;
+    try { frame = request.frame(); } catch { /* initial popup */ }
+    if (frame?.parentFrame()) return route.abort();
+    if (frame === page.mainFrame() && request.method() === 'GET' && request.url() === pending) {
+      pending = undefined;
+      return route.fallback();
+    }
+    rejected = request.url() === loginURL ? 'sign_in_required' : 'unverified_address';
+    return route.abort();
+  };
+  await page.context().route('**/*',guard);
+  try {
+    await visit(state.address);
+    const selectTable = alias && (scope === 'positions' || scope === 'activity');
+    let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope);
+    if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
+    const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
+    if (alias) {
+      const target = result.accounts.findIndex(a => a.alias === alias);
+      if (target < 0) throw new Blocked('account_not_found');
+      // The fallback layout can contain every account's tables on one page.
+      // Verify the index again after extracting just the selected panel.
+      if (selectTable && !result.inventory.home_balance_reconciled) {
+        result = await readDashboard(page, state.address, state.key, undefined, scope, target);
+        if (inventory(result) !== state.inventory || result.accounts[target]?.alias !== alias) {
+          throw new Blocked('inventory_changed');
+        }
+      }
+      result.accounts = [result.accounts[target]];
+    }
+    if (scope === 'accounts') return result;
+    if (!result.inventory.home_balance_reconciled) return result;
+    const investments = result.accounts.filter(a => a.product === 'Invest');
+    for (const [i, account] of investments.entries()) {
+      if (i) {
+        await visit(state.address);
+        const again = await readDashboard(page, state.address, state.key, undefined, 'accounts');
+        if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
+      }
+      await readPortfolio(page, account, state.key, scope);
+      if (scope !== 'snapshot') account.source = 'invest';
+    }
+    const trades = result.accounts.filter(a => a.product === 'Trade');
+    if (tradeCount === 1 && trades.length === 1) {
+      const [account] = trades;
+      if (scope !== 'snapshot') account.source = 'trade';
+      if (scope !== 'activity') {
+        await visit('https://www.sarwa.co/trade');
+        const holdings = await readTrade(page, undefined, scope === 'details',
+          scope === 'positions' ? account.balance : undefined);
+        if (holdings?.cash) account.cash = holdings.cash;
+        if (holdings?.positions?.length) account.positions = holdings.positions;
+      }
+      if (scope === 'activity' || scope === 'snapshot') {
+        await visit('https://www.sarwa.co/trade/transactions');
+        const report = await readActivity(page, undefined, true);
+        if (report?.rows?.length) account.activity = report.rows;
+        if (scope === 'activity') account.activityReport = report;
+      }
+    }
+    // Only on a disagreement, recheck the approved overview once.
+    // The later provider balance is authoritative even if it still differs.
+    if (scope === 'positions') {
+      const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
+      if (mismatches.length) {
+        await visit(state.address);
+        const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');
+        if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
+          throw new Blocked('inventory_changed');
+        }
+        for (const account of mismatches) {
+          const latest = fresh.accounts.find(a => a.alias === account.alias);
+          account.balanceChanged = latest.balance.amount !== account.balance.amount;
+          account.balance = latest.balance;
+          account.valuation_time = latest.valuation_time;
+          account.rechecked = true;
+        }
+      }
+    }
+    for (const account of result.accounts) {
+      for (const name of ['cash','net_deposits','positions','activity']) {
+        if (account[name]) account.coverage[name] = Array.isArray(account[name]) ? 'visible_rows_only' : 'visible';
+      }
+      if (scope === 'snapshot') account.positions_reconciled = reconcilePositions(account);
+    }
+    return result;
+  } finally {
+    await page.context().unroute('**/*',guard);
+    if (rejected) throw new Blocked(rejected);
+  }
 }

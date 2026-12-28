@@ -57,6 +57,21 @@ test('default CLI never launches, validates arguments, and creates no private st
   unlinkSync(directory);
 });
 
+test('one-time verification uses a nonpersistent context and returns only safe checks', async () => {
+  const run = extra => command(['verify','--confirm-permission'],{TEST_PAGE:'cards',...extra});
+  assert.equal((await run({TEST_CONFIRM:'NO'})).reason,'approval_cancelled');
+  const result = await run({});
+  assert.deepEqual(result,{
+    status:'checked',session:'closed',home_balance_reconciled:true,home_earnings_reconciled:true,
+    checks:[{source:'trade',positions:'matched',activity:'visible',ambiguous:false,unsupported:false}]
+  });
+  const mismatch = await run({TEST_TIMING:'mismatch'});
+  assert.equal(mismatch.checks[0].positions,'mismatch');
+  assert.doesNotMatch(JSON.stringify(mismatch),/XYZ|USD|\.00|[a-f0-9]{16}/);
+  assert.equal(existsSync(directory),false);
+  assert.equal((await command(['verify','--confirm-permission'],{},false)).reason,'terminal_required');
+});
+
 test('interactive setup, independent CLI and MCP reads, expiry, changed inventory and local disconnect', async () => {
   for (const TEST_CONFIRM of ['NO', 'EOF']) {
     const cancelled = await command(['login', '--confirm-permission'], { TEST_CONFIRM });

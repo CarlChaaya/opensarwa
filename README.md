@@ -89,6 +89,15 @@ opensarwa doctor
 
 Look for `"chromium":"installed"`. A status of `disconnected` is normal before you sign in.
 
+<details>
+<summary><strong>Optional · Check compatibility once without saving a sign-in</strong></summary>
+
+Use `opensarwa verify --confirm-permission` or, on a Mac with Swift command line tools, `opensarwa verify --guided`. Sign in privately and review the account list. OpenSarwa checks the balance, visible holdings and recent activity in a temporary browser. It closes the session and returns checks without printing account numbers, balances or transactions.
+
+Look for `matched` or `matched_after_refresh`. If you see `mismatch`, `balance_changed` or `insufficient_evidence`, review the amounts independently. `checked` means the check ran. A one-time check leaves any existing approval unchanged. Continue below only if you want a reusable sign-in.
+
+</details>
+
 **2. Sign in privately.** Run the following command in Terminal. Only run it after reviewing the permissions above.
 
 ```sh
@@ -171,6 +180,7 @@ The CLI and paper MCP server share a journal in `~/.opensarwa-paper`. Only use s
 | The agent cannot find the tool | Regenerate its configuration, check the selected mode and restart the app. Node upgrades can change paths. |
 | `permission_required` or `sign_in_required` | Sign in privately after checking permission. A configured profile alone cannot prove the session is valid. |
 | `browser_unavailable` | Run `opensarwa browser install`, then `opensarwa doctor`. Linux may also require [Playwright system libraries](https://playwright.dev/docs/browsers#install-system-dependencies). |
+| macOS displays “Keychain Not Found” | Choose **Cancel**. Do not reset your Keychain. Use `opensarwa verify --guided` for a temporary check. Persistent login requires a working OS credential store. |
 | `busy` | Wait for the other operation to finish and close any review window. |
 | `rate_limited` or `timeout` | Pause requests and check connectivity. Avoid automatic retries. |
 | `inventory_changed` or `duplicate_account` | Check for renamed, added or indistinguishable accounts. Repeat approval only after verifying ownership. |
