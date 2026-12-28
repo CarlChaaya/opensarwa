@@ -27,7 +27,8 @@ const row = '<div role="button" aria-label="XYZ" onclick="this.remove()">' +
 const other = '<button aria-label="ABC">ABC\n$1,234.56\n12\n$102.88\n$20.05 (1.65%)</button>';
 async function read(rows, header = heading, footer = '<h3>Start Trading</h3>') {
   await page.setContent('<main><button>PRIVATE</button>' + header + rows + footer + '<button>Buy</button></main>');
-  return readTrade(page, 300);
+  // Allow multiple 250 ms polls even on a busy CI worker.
+  return readTrade(page, 3_000);
 }
 
 test('reads only visible Trade holdings, checking rounded prices in either order without clicking', async () => {
@@ -44,6 +45,16 @@ test('reads only visible Trade holdings, checking rounded prices in either order
   assert.equal((await read(row, heading.replace('1,234.00', '0.00'))).cash.amount, '0.00');
   assert.equal((await read(row, heading.replace('USD', 'AED'))).cash, null);
   assert.equal((await read(row, heading.replace(cashButton, cashButton + cashButton))).cash, null);
+});
+
+test('a busy Trade panel can take more than one poll to finish rendering', async () => {
+  const loader = '<div id="loading" aria-busy="true">Loading</div>' +
+    '<script>setTimeout(() => document.querySelector("#loading").remove(), 500)</script>';
+  const result = await read(loader + row);
+  assert.equal(await page.locator('#loading').count(), 0);
+  assert.deepEqual(result.cash, usd('1234.00'));
+  assert.deepEqual(result.positions?.map(p => p.symbol), ['XYZ']);
+  assert.deepEqual(visits, [address]);
 });
 
 test('ambiguous, malformed or mismatched rows never produce guessed positions or free text', async () => {
