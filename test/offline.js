@@ -253,8 +253,10 @@ async function fixture(context,options) {
               const switchSide=()=>{
                 el('mode').textContent="Sell In Shares";
                 el('buy').textContent="Sell XYZ";
-                el('sell').setAttribute("aria-selected","true");
-                document.querySelector('[role=tab]').setAttribute("aria-selected","false");
+                const state=el('sell').matches('[role=radio]')?'aria-checked':el('sell').hasAttribute('aria-pressed')?'aria-pressed':'aria-selected';
+                document.querySelector('[role=tab],[role=radio],[aria-pressed]').setAttribute(state,"false");
+                el('sell').setAttribute(state,"true");
+                if (el('buy').ariaLabel) el('buy').ariaLabel="Sell XYZ";
                 el('buy').previousElementSibling.innerHTML="<span>Shares available</span><span>${available}</span>";
               };
               el('sell').onclick=switchSide;
@@ -281,11 +283,32 @@ async function fixture(context,options) {
             .replace('<button aria-haspopup="menu"', '<section><button aria-haspopup="menu"');
           if (kind==='absent') views['/trade']=views['/trade'].replace(plain,'id="sell" hidden');
           if (kind==='disabled') views['/trade']=views['/trade'].replace(plain,plain+' disabled');
-          if (kind==='radio') views['/trade']=views['/trade'].replace(plain,'id="sell" role="radio" aria-checked="false"');
           if (kind==='not-selected') views['/trade']=views['/trade'].replace(plain,'id="sell" role="tab" data-state="inactive"');
-          if (kind.endsWith('-pair')) views['/trade']=views['/trade'].replace(
-            '<button role="tab" aria-selected="true">Buy</button><button '+plain+'>Sell</button>',
-            '<div '+(kind==='labelled-pair'?'role="tablist"':'')+'><button role="tab" aria-selected="true">Buy</button><button role="tab" id="sell">Sell</button></div>');
+          const pair='<button role="tab" aria-selected="true">Buy</button><button '+plain+'>Sell</button>';
+          if (kind==='radio' || kind==='pressed') {
+            const radio=kind==='radio',attr=radio?'role="radio" aria-checked':'aria-pressed';
+            views['/trade']=views['/trade'].replace(pair,'<div role="'+(radio?'radiogroup':'group')+'">'+
+              '<button '+attr+'="true">Buy</button><button id="sell" '+attr+'="false">Sell</button></div>');
+          }
+          if (kind.endsWith('-pair')) {
+            const active=kind==='state-pair'?'data-state="active"':'aria-selected="true"';
+            const tab='<button role="tab" id="sell"'+(kind==='accessible-pair'?' aria-label="Sell">':' >Sell')+'</button>';
+            const group='<div '+(kind==='unlabelled-pair'?'':'role="tablist"')+'><button role="tab" '+active+'>Buy</button>'+tab+'</div>';
+            views['/trade']=views['/trade'].replace(pair,group);
+            if (kind==='sibling-pair') views['/trade']=views['/trade'].replace(group,group+'<div>').replace('</section>','</div></section>');
+            if (kind==='duplicate-pair') views['/trade']=views['/trade'].replace(group,group+group);
+          }
+          if (kind==='accessible-submit') views['/trade']=views['/trade'].replace('id="buy">Buy XYZ','id="buy" aria-label="Buy XYZ">');
+          if (kind==='contradictory-mode') views['/trade']=views['/trade'].replace('id="mode"','id="mode" aria-label="Sell In Dollars"');
+          if (kind==='contradictory-side') views['/trade']=views['/trade'].replace(plain,plain+' aria-label="Buy"');
+          if (kind==='both-active') views['/trade']=views['/trade'].replace('aria-selected="false"','aria-selected="true"');
+          if (kind==='both-inactive') views['/trade']=views['/trade'].replace('aria-selected="true"','aria-selected="false"');
+          if (kind==='actionable') views['/trade']=views['/trade'].replace(plain,plain+' type="submit"');
+          if (kind==='prefilled') views['/trade']=views['/trade'].replace('placeholder="0"','placeholder="0" value="1"');
+          if (kind==='extra-input') views['/trade']=views['/trade'].replace(pair,pair+'<input type="text">');
+          if (kind==='second-action') views['/trade']=views['/trade'].replace(pair,pair+'<button>Sell XYZ</button>');
+          if (kind==='wrong-group') views['/trade']=views['/trade'].replace(pair,'<div role="radiogroup">'+pair+'</div>');
+          if (kind==='mixed-toggle') views['/trade']=views['/trade'].replaceAll('aria-selected=','aria-pressed=');
         }
         if (process.env.TEST_INLINE) {
           const kind=process.env.TEST_INLINE;

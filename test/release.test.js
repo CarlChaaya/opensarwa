@@ -48,6 +48,22 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(security.includes('doctor --trade'));
   assert.ok(security.includes('order_uncertain'));
   assert.ok(security.includes('filled_qty') && security.includes('average_fill_price'));
+  const direct=readme.split('## Direct live trading')[1]?.split('## Paper trading')[0];
+  assert.ok(direct,'Give direct live orders their own opt-in instructions.');
+  assert.doesNotMatch(quickStart,/opensarwa (?:login --live|live (?:submit|cancel))|config \w+ --live/);
+  for (const guide of [direct,security]) {
+    for (const term of ['opensarwa login --live','`LIVE`','opensarwa live disable','opensarwa status',
+      'mcp --live','order_uncertain','without per-order confirmation']) assert.ok(guide.includes(term),term);
+  }
+  for (const example of ['opensarwa live preview SYMBOL --side buy --notional 20',
+    'opensarwa live submit SYMBOL --side buy --notional 20 --client-order-id UNIQUE_ID',
+    'opensarwa live list','opensarwa live get --client-order-id UNIQUE_ID','opensarwa live cancel --id ORDER_ID',
+    'opensarwa config codex --live','createLiveClient()','submitOrder(']) assert.ok(direct.includes(example),example);
+  assert.ok(direct.indexOf('without per-order confirmation')<direct.indexOf('opensarwa login --live'));
+  assert.ok(direct.indexOf('opensarwa live disable')<direct.indexOf('opensarwa live submit'));
+  assert.ok(direct.includes('"live":true'));
+  assert.match(direct,/market (?:close|open|hours)/i);
+  assert.match(direct,/broker receipts.*unverified/i);
   for (const phrase of ['nine decimal places','trade_side_unverified','filled_qty','average_fill_price']) {
     assert.ok(readme.includes(phrase),phrase);
   }
@@ -61,7 +77,7 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(readme.includes('npm run benchmark'));
   assert.ok(pkg.scripts.benchmark);
   assert.doesNotMatch(readme,/reuse one validated response/);
-  const trading=readme.split('## Supervised trading')[1].split('## Paper trading')[0];
+  const trading=readme.split('## Supervised trading')[1].split('## Direct live trading')[0];
   assert.ok(trading.includes('opensarwa trade submit SYMBOL'));
   const submission=trading.split('\n').find(line=>line.startsWith('opensarwa trade submit SYMBOL'));
   const sameTicket=submission.replace('trade submit','trade preview').split(' --client-order-id')[0];

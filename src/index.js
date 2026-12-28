@@ -29,3 +29,7 @@ export { prepareOrder } from './orders.js';
 export function createTradingClient() {
   return {...methods(undefined,tradeAccounts,tradeDetails),...orderMethods()};
 }
+// Only the explicit direct client can use a separately authorized live grant.
+export function createLiveClient() {
+  return {...methods(undefined,tradeAccounts,tradeDetails),...orderMethods('live')};
+}

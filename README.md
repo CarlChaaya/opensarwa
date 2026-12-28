@@ -12,18 +12,18 @@
 
 > How much do I have across Trade, Invest and Save? Show the balance and currency for each account.
 
-[See your portfolio](#see-your-portfolio) · [Try sample accounts](#try-sample-accounts) · [Practice trading](#paper-trading) · [Supervised trading](#supervised-trading)
+[See your portfolio](#see-your-portfolio) · [Try sample accounts](#try-sample-accounts) · [Practice trading](#paper-trading)
 
-OpenSarwa is independent of Sarwa. It runs on your computer and uses the English Sarwa website. The default agent tools cannot place orders. The separate trading mode is experimental and requires your confirmation for real orders and cancellations.
+OpenSarwa is independent of Sarwa. It runs on your computer and uses the English Sarwa website. **The default agent tools cannot place orders.** Both real-money modes are experimental. [Supervised trading](#supervised-trading) prompts for each order or cancellation. [Direct live trading](#direct-live-trading) lets trusted software act without further prompts after you enable it for a login.
 
 ## Quick start
 
 **1. Install OpenSarwa.** On macOS or Linux, install [Node.js LTS](https://nodejs.org/en/download) version 22.12 or newer. Open Terminal. On a Mac, press **⌘ Space** and type **Terminal**.
 
-Paste this command and press Return to install [OpenSarwa 0.4.0-rc.15](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.15) from GitHub.
+Paste this command and press Return to install [OpenSarwa 0.4.0-rc.16](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.16) from GitHub.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.15/opensarwa-0.4.0-rc.15.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.16/opensarwa-0.4.0-rc.16.tgz
 ```
 
 Run `opensarwa demo` to try fictional accounts without signing in. If you’re upgrading, check `opensarwa --version` and skip to [step 3](#check-balances) while your saved login is valid.
@@ -31,10 +31,10 @@ Run `opensarwa demo` to try fictional accounts without signing in. If you’re u
 <details>
 <summary>Already downloaded the file?</summary>
 
-If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.15) includes checksums and build verification instructions.
+If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.16) includes checksums and build verification instructions.
 
 ```sh
-npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.15.tgz
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.16.tgz
 ```
 
 </details>
@@ -153,7 +153,7 @@ Remove the previous OpenSarwa entry, paste the new one and restart your app. If 
 
 **Need the latest figure?** Ask your agent to refresh. It can reuse verified results for up to 10 seconds. A refresh makes a new dashboard request. Sarwa's own valuation date may be earlier.
 
-**To disconnect**, run the command below and remove the OpenSarwa entry from your app. This deletes OpenSarwa's saved sign-in and approval on this computer. Sarwa sessions elsewhere and data already shared with an agent are separate. See [Security and privacy](SECURITY.md).
+**To disconnect**, run the command below and remove the OpenSarwa entry from your app. This deletes OpenSarwa's saved sign-in and approval on this computer. It leaves existing broker orders, Sarwa sessions elsewhere and data already shared with an agent unchanged. See [Security and privacy](SECURITY.md).
 
 ```sh
 opensarwa disconnect
@@ -254,6 +254,8 @@ Nothing is prefilled. Check the account, symbol, side, size, price and fees in S
 
 > **Experimental · Real money.** Real order submission and cancellation have not been verified with the broker. These commands can move real money. Only use them for an intended transaction where your agreement permits automated order entry. For tests, use [paper trading](#paper-trading).
 
+Use `trade` to review each submission and cancellation yourself. Enabling direct live trading separately never removes these prompts from `trade` commands.
+
 ### Preview an order
 
 Use your saved login and one approved USD Trade account. A preview checks the ticket without submitting an order.
@@ -338,6 +340,60 @@ The trading server and SDK also support fresh account, cash, holdings and activi
 
 </details>
 
+## Direct live trading
+
+> **Experimental · Real money without per-order confirmation.** Once enabled, a script or agent with live access can submit or cancel real orders immediately. Matching second-step reviews can proceed automatically. Broker receipts remain unverified. Only enable this if your agreement permits automated trading and you trust software running under your OS account. For practice, use [paper trading](#paper-trading).
+
+**Enable once per login.** In a private interactive terminal, run `opensarwa login --live`. It reuses a valid saved login when possible. Check the account and type `LIVE` only if you want to authorize direct orders for the single approved USD Trade account. Run `opensarwa status --format json` and look for `"live":true`. This reports local authorization. Sarwa can still require a new sign-in.
+
+**Turn direct orders off** with `opensarwa live disable`. You keep account reads and the option to trade with confirmation. Closing Terminal or running plain `opensarwa login` with the same saved session leaves direct access enabled. Disabling access cannot cancel an existing order. After market close, an order may [queue for the next market open](https://help.sarwa.co/hc/en-us/articles/4706615831325-How-do-I-place-an-order).
+
+<details>
+<summary><strong>Use direct orders from Terminal</strong></summary>
+
+Opening `opensarwa review` or `opensarwa review --trade` turns direct access off because you can switch accounts in the window. Run `opensarwa login --live` to enable it again.
+
+Start with a preview. Replace `SYMBOL` with a ticker. You can add `--account ACCOUNT_ID` to target the authorized Trade account explicitly. An unrecognized control or a different account blocks the request.
+
+```sh
+opensarwa live preview SYMBOL --side buy --notional 20
+```
+
+**The next command can place a real $20 market buy plus fees immediately.** Check the fee and total first. Use a unique reference for this instruction and keep it for lookup.
+
+```sh
+opensarwa live submit SYMBOL --side buy --notional 20 --client-order-id UNIQUE_ID
+```
+
+Check visible orders and look up a confirmed local receipt. If you see `order_uncertain`, stop and verify the exact order in Sarwa. Never resend it under a new ID. An empty pending tab cannot confirm a fill.
+
+```sh
+opensarwa live list
+opensarwa live get --client-order-id UNIQUE_ID
+```
+
+**A cancellation request also goes out without a prompt.** Use `opensarwa live cancel --id ORDER_ID` only with the exact broker ID you intend to cancel. An order can fill before cancellation takes effect. Check the final status in Sarwa.
+
+</details>
+
+<details>
+<summary><strong>Give a trusted agent or script direct order access</strong></summary>
+
+For Codex, `opensarwa config codex --live` prints settings for the separate `mcp --live` server. You can replace `codex` with `claude`, `cursor` or `vscode`. Install the settings only in a trusted client. Configuration and agent tool arguments alone cannot enable live authorization.
+
+In Node.js, `createLiveClient()` makes fresh reads and provides the same order methods as `createTradingClient()`. The `account` argument is optional for direct orders. For a real submission, `client.submitOrder({symbol, side, notional, client_order_id})` can send the order without a prompt. The example below only previews it.
+
+```js
+import { createLiveClient } from 'opensarwa';
+
+const client = createLiveClient();
+const preview = await client.previewOrder({ symbol: 'SYMBOL', side: 'buy', notional: '20' });
+if (preview.status === 'blocked') throw new Error(preview.error.message);
+console.log(preview.data.estimated_total);
+```
+
+</details>
+
 ## Paper trading
 
 Practice buying and selling in a separate simulated account.
@@ -378,6 +434,7 @@ The CLI and paper MCP server share a journal in `~/.opensarwa-paper`. Only use s
 | Installation says `EACCES` | Add `--prefix "$HOME/.local"` after `--global` in the install command. Then run `export PATH="$HOME/.local/bin:$PATH"`. |
 | The agent cannot find the tool | Regenerate its configuration, check the selected mode and restart the app. Node upgrades can change paths. |
 | `permission_required` or `sign_in_required` | Sign in privately after checking permission. A configured profile alone cannot prove the session is valid. |
+| `live_access_required` | Direct access is off for this login. Use [supervised trading](#supervised-trading) for per-order confirmation or review [direct access](#direct-live-trading) privately. |
 | `browser_unavailable` | Run `opensarwa browser install`, then `opensarwa doctor`. Linux may also require [Playwright system libraries](https://playwright.dev/docs/browsers#install-system-dependencies). |
 | macOS displays “Keychain Not Found” | Choose **Cancel**. Do not reset your Keychain. A saved sign-in needs a working macOS credential store. For a check that skips saved credentials, use `opensarwa verify`. |
 | `busy` | Wait for the other operation to finish and close any review window. |
@@ -398,7 +455,7 @@ To uninstall, disconnect first, remove agent settings, then run `npm uninstall -
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.15/opensarwa-0.4.0-rc.15.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.16/opensarwa-0.4.0-rc.16.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -432,7 +489,7 @@ try {
 | `activities list` | `listActivities({account, from, to, limit})` | `sarwa_list_activities` |
 | `orders prepare` | `prepareOrder({symbol, side, type, qty, limit_price})` | `sarwa_prepare_order` |
 
-For the following operations use `createTradingClient()` or the separate `mcp --trade` server.
+Use `createTradingClient()` or `mcp --trade` for supervised orders. For [direct orders](#direct-live-trading), choose `createLiveClient()` or `mcp --live` and replace the CLI prefix `trade` with `live`.
 
 | CLI | Node.js | MCP |
 | --- | --- | --- |
@@ -442,7 +499,7 @@ For the following operations use `createTradingClient()` or the separate `mcp --
 | `trade get` | `getOrder({account, client_order_id})` or `getOrder({account, id})` | `sarwa_get_order` |
 | `trade cancel` | `cancelOrder({account, id})` | `sarwa_cancel_order` |
 
-A true `capabilities.trading` on a trading client means that the verified account is eligible for a supervised request. It does not establish permission, tradability or broker acceptance. Default read clients cannot submit orders.
+A true `capabilities.trading` indicates that the account supports a trading request in the selected client. It does not establish permission, tradability or broker acceptance. Default read clients cannot submit orders.
 
 **Freshness and scope.** The CLI prints tables in Terminal and JSON when piped. Append `--format json` for explicit JSON. Standalone CLI commands, top-level Node.js functions and trading clients make fresh reads. Website response times vary.
 
@@ -497,7 +554,7 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.15.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-rc.16.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

@@ -9,6 +9,7 @@ export const explanations = {
   login_timeout: 'The Sarwa sign-in page did not load in time. If macOS shows Keychain Not Found, choose Cancel and leave the Keychain unchanged. Use opensarwa verify for a temporary check without a saved profile.',
   browser_unavailable: 'Chromium could not start. Run doctor and check for an active browser.',
   live_trading_unavailable: 'This command has no trading access. Use the separate trade commands for supervised orders.',
+  live_access_required: 'Direct execution is off. Only the account owner can enable it with opensarwa login --live in a private terminal.',
   trade_account_required: 'Select the single verified USD Trade account by its current account ID.',
   order_unverified: 'Could not verify the exact Trade ticket, asset, fees or available funds. No order was placed by OpenSarwa.',
   trade_search_unavailable: 'Trade search did not accept the ticker. No order was sent.',

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { disconnect, doctor, login, review, snapshot, status, verify } from './session.js';
+import { disableLive, disconnect, doctor, login, review, snapshot, status, verify } from './session.js';
 import { tradeAccounts, accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
 import { cash, tradeDetails, details, positions, activities, portfolio } from './reads.js';
@@ -29,14 +29,15 @@ const help = `OpenSarwa · Sarwa access for people, scripts and agents
   opensarwa config --help      Connect an agent
   opensarwa paper --help       Practice with simulated money
   opensarwa trade --help       Preview or supervise real orders
+  opensarwa live --help        Direct real orders without per-order confirmation
 
 Append --help to a command for options or --schema for a tool contract.
 Results use tables in Terminal and JSON in scripts. Use --format to choose.`;
 
 const guides={
-  login:'opensarwa login [--guided | --renew]\nSign in privately on Sarwa. A saved sign-in is checked first. Use --renew to replace it. --guided uses Mac dialogs.',
-  config:'opensarwa config claude|cursor|codex|vscode [--demo | --balances | --read | --paper | --trade]\nPrint settings to copy into your app. Default is demo. Real orders require --trade and local approval.',
-  mcp:'opensarwa mcp [--demo | --paper | --trade | --tools NAME,NAME]\nStart a local stdio server. Only --trade can request real orders.',
+  login:'opensarwa login [--guided | --renew | --live]\nSign in privately on Sarwa. A saved sign-in is checked first. Use --renew to replace it. --guided uses Mac dialogs.\n--live requests direct real orders without per-order confirmation. Use opensarwa live disable to turn this off.',
+  config:'opensarwa config claude|cursor|codex|vscode [--demo | --balances | --read | --paper | --trade | --live]\nPrint settings to copy into your app. Default is demo. --trade requests local confirmation. --live can place real orders directly after opensarwa login --live.',
+  mcp:'opensarwa mcp [--demo | --paper | --trade | --live | --tools NAME,NAME]\nStart a local stdio server. --trade requires local confirmation for each real order. --live uses direct access granted by opensarwa login --live.',
   paper:'opensarwa paper accounts list\nopensarwa paper positions list\nopensarwa paper orders preview | submit | get | list | cancel | replace\nopensarwa paper market step\nSynthetic TEST and FUND quotes only.',
   trade:`opensarwa trade preview <ticker> --side buy --notional <USD>
 opensarwa trade list --account <account-id>
@@ -47,6 +48,19 @@ opensarwa trade cancel --account <account-id> --id <order-id>
 Market is the default. Use --qty for shares and --type limit --limit-price <USD> for a limit.
 Submission and cancellation can move real money. They require local confirmation.
 Never send a second order to resolve an uncertain result.`,
+  live:`Direct orders can move real money without per-order confirmation.
+Enable only on a trusted computer with opensarwa login --live.
+Check access with opensarwa status. Turn it off with opensarwa live disable.
+
+opensarwa live preview <ticker> --side buy --notional <USD>
+opensarwa live list
+opensarwa live get (--id <order-id> | --client-order-id <reference>)
+opensarwa live submit <ticker> --side buy --notional <USD> --client-order-id <reference>
+opensarwa live cancel --id <order-id>
+
+The authorized Trade account is selected automatically. Add --account <account-id> to verify it.
+For shares use --qty. Market is the default. For a limit add --type limit --limit-price <USD>.
+If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
@@ -89,7 +103,7 @@ async function dispatch(args) {
       (args.length === 2 || (args.length === 3 && args[2] === '--dry-run'))) return installBrowser(args.length === 3);
   const paper = args[0] === 'paper';
   if (paper) args = args.slice(1);
-  const commands = paper ? paperOperations() : args[0]==='trade' ? tradeOperations() : operations;
+  const commands = paper ? paperOperations() : ['trade','live'].includes(args[0]) ? tradeOperations(args[0]) : operations;
   const count = !paper && ['cash','portfolio'].includes(args[0]) && args[1]!=='history' ? 1 : 2;
   const op = args.length >= count && commands.find(o => o.command === args.slice(0,count).join(' '));
   if (op) {
@@ -98,24 +112,26 @@ async function dispatch(args) {
       return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
     }
     if (flags.length === 1 && ['--help','-h'].includes(flags[0])) return usage(op,paper);
-    if (['trade preview','trade submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
+    if (['trade preview','trade submit','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
       flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
     }
     return op.call(parseOptions(op,flags));
   }
   if (paper) throw new Blocked('invalid_command');
+  if (args.length===2 && args[0]==='live' && args[1]==='disable') return disableLive();
   if (args.length === 2 && args[0] === 'review' && args[1] === '--trade') return review(true);
   if (args[0] === 'orders') throw new Blocked(['list','get'].includes(args[1]) ? 'unsupported_view' : 'live_trading_unavailable');
   if (args[0] === 'portfolio' && args[1] === 'history') throw new Blocked('unsupported_view');
   if (args.length === 2 && args[0] === 'verify' && args[1] === '--saved') return verify(false,true);
   if (['login','verify'].includes(args[0]) && (args.length === 1 ||
       (args.length === 2 && (['--guided','--confirm-permission'].includes(args[1]) ||
-       (args[0] === 'login' && args[1] === '--renew'))))) {
+       (args[0] === 'login' && ['--renew','--live'].includes(args[1])))))) {
     const guided = args[1] === '--guided';
     if (args[0] === 'verify') return verify(guided);
-    const result = await login(guided,args[1] === '--renew' || args[1] === '--confirm-permission');
+    const result = await login(guided,args[1] === '--renew' || args[1] === '--confirm-permission',args[1]==='--live');
     const state = result.session === 'verified' ? 'Already connected.' : 'Connected.';
     process.stderr.write(state + ' Check your balances with opensarwa accounts list\n');
+    if (result.live) process.stderr.write(liveWarning+'\n');
     return result;
   }
   if (args.length === 1) {
@@ -133,7 +149,10 @@ function serverOptions(args) {
   if (args.length === 1) return [operations];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
-  if (args.length === 2 && args[1] === '--trade') return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
+  if (args.length === 2 && ['--trade','--live'].includes(args[1])) {
+    const mode=args[1]==='--live' ? 'live' : 'guided';
+    return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,...tradeOperations(mode)],{trade:true,includeSnapshot:false}];
+  }
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
     const selected = operations.filter(op => names.has(op.name));
@@ -142,6 +161,8 @@ function serverOptions(args) {
   }
   throw new Blocked('invalid_command');
 }
+
+const liveWarning='Direct real orders enabled without per-order confirmation. Turn off with opensarwa live disable.';
 
 async function main(args) {
   if (!args.length || (args.length === 1 && ['--help','-h'].includes(args[0]))) return help;
@@ -155,7 +176,7 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','cash','portfolio','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','cash','portfolio','positions','activities','orders','trade','live','demo','paper'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);
@@ -165,8 +186,9 @@ async function main(args) {
     if (args[0] === 'login') return;
     if (args[0] === 'verify') return verificationTable(result);
     if (args[0] === 'disconnect') return 'Disconnected. Local sign-in and approval removed.';
+    if (args[0] === 'live' && args[1] === 'disable' && result.status!=='blocked') return 'Direct real orders disabled. Existing orders are unchanged.';
     if (args[0] === 'status') return result.status === 'configured'
-      ? 'Sign-in saved. Run opensarwa accounts list to check the session.'
+      ? 'Sign-in saved. Run opensarwa accounts list to check the session.'+(result.live ? '\n'+liveWarning : '')
       : 'Disconnected. Run opensarwa login to connect.';
   }
   return result;

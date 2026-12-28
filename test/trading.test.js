@@ -80,6 +80,7 @@ function fixture(t) {
       err+=chunk;
       if (chunk.includes('press Enter')) child.stdin.write('\n');
       if (chunk.includes('Type YES')) child.stdin.write('YES\n');
+      if (chunk.includes('Type LIVE')) child.stdin.write(approval+'\n');
       if (chunk.includes('Type SUBMIT')) child.stdin.write(approval+'\n');
       if (chunk.includes('Type CONFIRM')) child.stdin.write((approval==='SUBMIT XYZ'?'CONFIRM XYZ':'')+'\n');
       if (chunk.includes('Type CANCEL')) child.stdin.write(approval+'\n');
@@ -97,6 +98,105 @@ function fixture(t) {
   }
   return {run,env,setup,prefix,home,events:()=>readFileSync(log,'utf8')};
 }
+
+test('direct order operations bind to the authorized account and reject permission flags',async()=>{
+  const {tradeOperations}=await import('../src/execution.js');
+  const {previewOrder,submitOrder,listOrders,getOrder,cancelOrder}=
+    Object.fromEntries(tradeOperations('live').map(op=>[op.method,op]));
+  assert.equal(submitOrder.command,'live submit');
+  const request={symbol:'xyz',side:'buy',notional:'20',client_order_id:'direct-1'};
+  assert.equal(submitOrder.params.parse(request).symbol,'XYZ');
+  assert.equal(submitOrder.params.safeParse({...request,client_order_id:undefined}).success,false);
+  assert.equal(submitOrder.params.safeParse({...request,live:true}).success,false);
+  assert.equal(submitOrder.params.safeParse({...request,confirm:true}).success,false);
+  assert.equal(previewOrder.params.safeParse({symbol:'xyz',side:'sell',qty:'0.029015686'}).success,true);
+  assert.equal(listOrders.params.safeParse({}).success,true);
+  assert.equal(getOrder.params.safeParse({client_order_id:'direct-1'}).success,true);
+  assert.equal(cancelOrder.params.safeParse({id:'venue-123'}).success,true);
+  assert.equal(tradeOperations()[1].params.safeParse(request).success,false);
+});
+
+test('direct CLI submits and cancels without a terminal, sharing the supervised replay journal',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const args=['live','submit','XYZ','--side','buy','--notional','20','--client-order-id','direct-1'];
+  assert.equal((await run(args)).result.error?.reason,'live_access_required');
+  assert.equal((await run(['login','--live'],'LIVE')).result.live,true);
+  assert.equal((await run([...args,'--account','0000000000000000'])).result.error.reason,'trade_account_required');
+  const ticket={TEST_TICKET:'inline',TEST_INLINE:'confirm'};
+  const {result,err}=await run(args,'',ticket);
+  assert.equal(result.data?.order_id,'venue-inline',JSON.stringify(result));
+  assert.equal(result.data.account,account);
+  assert.equal(result.data.submitted,true);
+  assert.equal(result.data.replayed,false);
+  assert.doesNotMatch(err,/Type |CONFIRM|SUBMIT/);
+  const before=events();
+  assert.equal((await run([...args,'--account',account])).result.data.replayed,true);
+  assert.equal((await run(['trade',...args.slice(1),'--account',account])).result.data.replayed,true);
+  assert.equal((await run(args.map(v=>v==='20'?'21':v))).result.error.reason,'order_conflict');
+  assert.equal(events(),before);
+  const cancel=['live','cancel','--id','venue-123'];
+  assert.equal((await run(cancel)).result.data.status,'cancel_pending');
+  assert.equal((await run(cancel)).result.data.replayed,true);
+  const stale=args.map(v=>v==='direct-1'?'direct-2':v);
+  assert.equal((await run(stale,'',{...ticket,TEST_INLINE:'changed'})).result.error.reason,'order_uncertain');
+  const after=events();
+  assert.equal((await run(stale)).result.error.reason,'order_uncertain');
+  assert.equal(events(),after);
+  await run(['live','disable']);
+  assert.equal((await run(args)).result.error.reason,'live_access_required');
+  assert.equal((await run(cancel)).result.error.reason,'live_access_required');
+});
+
+test('opening an interactive review cannot transfer direct access to a different sign-in',async t=>{
+  const {run}=fixture(t);
+  assert.equal((await run(['login','--live'],'LIVE')).result.live,true);
+  const {result,err}=await run(['review','--trade']);
+  assert.equal(result.status,'configured');
+  assert.equal(result.live,undefined);
+  assert.match(err,/direct.*disabled/i);
+  assert.equal((await run(['live','list'])).result.error.reason,'live_access_required');
+  assert.equal((await run(['accounts','list'])).result.data.accounts.length,1);
+});
+
+test('live clients share exact references and a running MCP loses write access immediately on disable',async t=>{
+  const {run,env,prefix,events}=fixture(t);
+  assert.equal((await run(['login','--live'],'LIVE')).result.live,true);
+  const params={...order,client_order_id:'live-agent'};
+  const client=new Client({name:'test',version:'1'});
+  const transport=new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--live'],env,stderr:'pipe'});
+  try {
+    await client.connect(transport);
+    const {tools}=await client.listTools();
+    const submit=tools.find(op=>op.name==='sarwa_submit_order');
+    assert.equal(submit.annotations.destructiveHint,true);
+    assert.equal(submit.inputSchema.required.includes('account'),false);
+    assert.match(submit.description,/without.*confirmation/i);
+    assert.ok(!tools.some(op=>/enable|login|grant|disable/.test(op.name)));
+    const send=async()=> (await client.callTool({name:submit.name,arguments:params})).structuredContent;
+    const receipt=await send();
+    assert.equal(receipt.data?.order_id,'venue-123',JSON.stringify(receipt));
+    const previous=events();
+    assert.equal((await send()).data.replayed,true);
+    assert.equal(events(),previous);
+    const script='import {createLiveClient} from "opensarwa";const api=createLiveClient();'+
+      'const input='+JSON.stringify(params)+';'+
+      'const result=[await api.submitOrder(input),await api.listOrders(),await api.getOrder({client_order_id:input.client_order_id})];'+
+      'console.log(JSON.stringify(result));';
+    const child=spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',script],{env,timeout:40000});
+    let stdout='';
+    child.stdout.on('data',part=>stdout+=part);
+    const [code]=await once(child,'close');
+    assert.equal(code,0);
+    const [again,list,detail]=JSON.parse(stdout);
+    assert.equal(again.data.replayed,true);
+    assert.equal(list.data.orders[0].order_id,receipt.data.order_id);
+    assert.equal(detail.data.order_id,receipt.data.order_id);
+    assert.equal(detail.data.filled_qty,'0.5');
+    await run(['live','disable']);
+    assert.equal((await send()).error.reason,'live_access_required');
+  } finally {await client.close();}
+});
 
 test('trade CLI requires a verified account and a separate exact local approval, survives process restarts', async t=>{
   const {run,setup,events,home}=fixture(t);
@@ -365,27 +465,31 @@ test('an extra order review needs a separate approval and uncertain inline submi
   }
 });
 
-test('a synthetic round trip uses only the receipt quantity and separately confirms both legs',async t=>{
+for (const mode of ['trade','live']) test('a synthetic round trip uses only the receipt quantity in '+mode+' mode',async t=>{
   const {run,setup,events}=fixture(t);
-  const account=await setup();
-  const buy={account,side:'buy',symbol:'XYZ',notional:'20',client_order_id:'test-entry'};
+  const grant=mode==='live' ? {} : {account:await setup()};
+  if (mode==='live') assert.equal((await run(['login','--live'],'LIVE')).result.live,true);
+  const approval=mode==='live' ? '' : 'SUBMIT XYZ';
+  const buy={...grant,side:'buy',symbol:'XYZ',notional:'20',client_order_id:'test-entry'};
   const screen={TEST_TICKET:'inline',TEST_INLINE:'filled'};
-  const order=['trade','submit',...flags(buy)];
-  const entry=(await run(order,'SUBMIT XYZ',screen)).result.data;
+  const order=[mode,'submit',...flags(buy)];
+  const entry=(await run(order,approval,screen)).result.data;
   assert.equal(entry.status,'filled');
   assert.equal(entry.filled_qty,'0.200001234');
   assert.equal(entry.average_fill_price.amount,'100.00');
   const before=events();
   assert.deepEqual((await run(order)).result.data,{...entry,replayed:true});
   assert.equal(events(),before);
-  const sell={account,side:'sell',symbol:'XYZ',qty:entry.filled_qty};
+  const sell={...grant,side:'sell',symbol:'XYZ',qty:entry.filled_qty};
   const exit={TEST_TICKET:'inline',TEST_SHARES:'filled'};
-  const check=(await run(['trade','preview',...flags(sell)],'',exit)).result.data;
+  const check=(await run([mode,'preview',...flags(sell)],'',exit)).result.data;
   assert.equal(check.order.qty,entry.filled_qty);
+  assert.equal(check.order.account,entry.account);
   assert.equal(check.submitted,false);
-  const close=['trade','submit',...flags({...sell,client_order_id:'test-exit'})];
-  assert.equal((await run(close,'',exit)).result.error.reason,'trade_declined');
-  const receipt=(await run(close,'SUBMIT XYZ',exit)).result.data;
+  const close=[mode,'submit',...flags({...sell,client_order_id:'test-exit'})];
+  if (mode==='trade') assert.equal((await run(close,'',exit)).result.error.reason,'trade_declined');
+  const receipt=(await run(close,approval,exit)).result.data;
+  assert.equal(receipt.account,entry.account);
   assert.equal(receipt.status,'filled');
   assert.equal(receipt.filled_qty,entry.filled_qty);
   assert.notEqual(receipt.order_id,entry.order_id);
@@ -395,18 +499,26 @@ test('a synthetic round trip uses only the receipt quantity and separately confi
 });
 
 test('sell preview distinguishes a plain action, a missing selector and a verified side switch',async t=>{
-  const {run,setup,events}=fixture(t);
+  const {run,setup,events,home}=fixture(t);
   await setup();
   const args=['trade','preview','XYZ','--side','sell','--qty','0.2'];
-  for (const [kind,reason] of [['plain','trade_side_unverified'],['absent','trade_sell_unavailable'],
-      ['radio',null],['not-selected',null],['labelled-pair',null],['unlabelled-pair','trade_side_unverified'],
-      ['disabled','trade_sell_unavailable'],['ready-buy','trade_side_unverified'],['detached','trade_side_unverified']]) {
+  const verified=['sibling-pair','accessible-pair','accessible-submit','state-pair','labelled-pair','radio','pressed','not-selected'];
+  const unverified=['second-action','wrong-group','mixed-toggle','plain','unlabelled-pair','ready-buy','detached','duplicate-pair','both-active','both-inactive',
+    'contradictory-side','actionable','extra-input'];
+  for (const [kind,reason] of [...verified.map(kind=>[kind,null]),...unverified.map(kind=>[kind,'trade_side_unverified']),
+      ['absent','trade_sell_unavailable'],['disabled','trade_sell_unavailable'],
+      ['contradictory-mode','trade_ticket_unavailable'],['prefilled','trade_ticket_unavailable']]) {
     const prior=events().length;
     const {result}=await run(args,'',{TEST_TICKET:'inline',TEST_SHARES:kind});
     if (reason) assert.equal(result.error?.reason,reason,kind);
-    else assert.equal(result.data?.submitted,false,kind);
+    else {
+      assert.equal(result.data?.submitted,false,kind);
+      assert.equal(result.data.available_shares,'5',kind);
+      assert.equal(result.data.estimated_value.amount,'20.00',kind);
+    }
     assert.equal(events().slice(prior).split('\n').filter(x=>x==='click').length,reason ? 1 : 2,kind);
   }
+  assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
 });
 
 test('inline share orders require the right side, explicit unit selectors and sufficient shares',async t=>{

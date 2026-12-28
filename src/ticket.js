@@ -154,15 +154,25 @@ function inspect({step,order,original,diagnose=false}) {
           !el.closest('a,form') && named(el,new RegExp('^'+expectedMode+'$','i'))));
       }
       if (!headings.includes(symbol)) return false;
-      const modeButton=action(/^(Buy|Sell) In (Dollars|Shares)$/i);
+      // An icon-only control can have an exact accessible name. Conflicting
+      // labels or a name sourced from another element are ambiguous.
+      function controlName(el) {
+        const label=text(el),aria=el.ariaLabel?.trim();
+        if (el.hasAttribute('aria-labelledby') || (label && aria && label!==aria)) return '';
+        return label || aria || '';
+      }
+      const modePattern=/^(Buy|Sell) In (Dollars|Shares)$/i;
+      const modeButton=match(buttons.filter(el=>modePattern.test(text(el)) || modePattern.test(el.ariaLabel?.trim())));
       if (!modeButton) return false;
-      if (modeButton.error || modeButton.closest('a,form')) return invalid;
+      if (modeButton.error || !controlName(modeButton) || modeButton.closest('a,form')) return invalid;
       const fields=find(root,'input').filter(el=>el.placeholder==='0' && ['text','tel','number'].includes(el.type));
       if (fields.length!==1) return fields.length ? invalid : false;
-      const current=text(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
-      function ticketPanel(submit) {
+      const current=controlName(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
+      const ticketActions=()=>buttons.filter(el=>[text(el),el.ariaLabel?.trim()].some(
+        name=>name==='Buy '+symbol || name==='Sell '+symbol));
+      function ticketPanel(submit,group) {
         let panel=fields[0].parentElement;
-        while (panel && !(panel.contains(modeButton) && panel.contains(submit))) panel=panel.parentElement;
+        while (panel && !(panel.contains(modeButton) && panel.contains(submit) && (!group || panel.contains(group)))) panel=panel.parentElement;
         return panel && root.contains(panel) ? panel : null;
       }
       if (['side','inlineSide','inlineMode'].includes(step)) {
@@ -172,27 +182,38 @@ function inspect({step,order,original,diagnose=false}) {
         // An ordinary Buy/Sell button could itself be an order action.
         if (step==='inlineSide') {
           if (correctSide) return {ready:true};
-          const controls=find(root,'button,[role=button],[role=tab],[role=radio]');
-          const selector=match(controls.filter(el=>named(el,new RegExp('^'+verb+'$','i'))));
+          const choices='button,[role=button],[role=tab],[role=radio]';
+          const pair=find(root,choices).filter(el=>/^(Buy|Sell)$/i.test(text(el) || el.ariaLabel?.trim()));
+          const selector=match(pair.filter(el=>(text(el) || el.ariaLabel.trim()).toLowerCase()===side));
           if (!selector || (!selector.error && selector.matches(':disabled,[aria-disabled=true]'))) {
             return side==='sell' ? {missing:'sell'} : invalid;
           }
-          if (selector.error || selector.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]')) return invalid;
-          const opposite=(side==='sell'?'Buy ':'Sell ')+symbol;
-          const submit=match(buttons.filter(el=>text(el)===opposite && (!el.ariaLabel || el.ariaLabel.trim()===opposite)));
-          if (!submit || submit.error || !submit.matches(':disabled,[aria-disabled=true]')) return invalid;
-          const panel=ticketPanel(submit);
-          if (!panel || panel===root || !panel.contains(selector) || panel.closest('form,a') ||
+          const other=pair.find(el=>el!==selector);
+          const opposite=side==='sell'?'Buy':'Sell';
+          if (selector.error || pair.length!==2 || controlName(selector).toLowerCase()!==side ||
+              controlName(other).toLowerCase()!==opposite.toLowerCase() ||
+              selector.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]') ||
+              other.matches('[aria-selected=false],[aria-pressed=false],[aria-checked=false],[data-state=inactive]')) return invalid;
+          const submit=match(ticketActions());
+          if (!submit || submit.error || controlName(submit)!==opposite+' '+symbol ||
+              !submit.matches(':disabled,[aria-disabled=true]')) return invalid;
+          // Some tickets put the side group next to the amount panel.
+          // Only a complete, explicit pair can extend the panel boundary.
+          const group=selector.closest('[role=tablist],[role=radiogroup],[role=group]');
+          if (group && (!group.contains(other) || find(group,choices).length!==2)) return invalid;
+          const panel=ticketPanel(submit,group);
+          if (!panel || panel===root || !pair.every(el=>panel.contains(el)) || panel.closest('form,a') ||
+              fields[0].disabled || fields[0].readOnly || fields[0].form ||
               find(panel,'input,select,textarea,[contenteditable=true]').length!==1) return invalid;
-          const group=selector.closest('[role=tablist]');
-          if (group && selector.matches('[role=tab]:not([aria-selected])')) {
-            const tabs=find(group,'[role=tab]');
-            const other=tabs.find(tab=>tab!==selector);
-            return tabs.length===2 && other?.matches('[aria-selected=true]') &&
-              named(other,side==='sell'?/^Buy$/i:/^Sell$/i) ? chooseSide(selector) : invalid;
-          }
-          return selector.matches('[role=tab][aria-selected=false],[role=tab][data-state=inactive],'+
-            '[role=radio][aria-checked=false],button[aria-pressed=false],[role=button][aria-pressed=false]') ? chooseSide(selector) : invalid;
+          const tabs=(!group || group.matches('[role=tablist]')) && pair.every(el=>el.matches('[role=tab]')) &&
+            other.matches('[aria-selected=true],[data-state=active]') &&
+            (selector.matches('[aria-selected=false],[data-state=inactive]') ||
+             (group?.matches('[role=tablist]') && !selector.matches('[aria-selected],[data-state]')));
+          const radios=(!group || group.matches('[role=radiogroup]')) &&
+            selector.matches('[role=radio][aria-checked=false]') && other.matches('[role=radio][aria-checked=true]');
+          const pressed=(!group || group.matches('[role=group]')) && pair.every(el=>el.matches('button:not([role]),[role=button]')) &&
+            selector.matches('[aria-pressed=false]') && other.matches('[aria-pressed=true]');
+          return tabs || radios || pressed ? chooseSide(selector) : invalid;
         }
         if (!correctSide) return false;
         if (current===expectedMode.toLowerCase()) return {ready:true};
@@ -202,11 +223,8 @@ function inspect({step,order,original,diagnose=false}) {
       if (step==='inlineSize') return fields[0];
       if (!['estimate','inlineReview','inlineCommit'].includes(step) || fields[0].value!==(qty ?? notional)) return invalid;
       const missing=field=>diagnose ? {missing:field} : false;
-      const submit=buttons.filter(el=>{
-        const label=text(el),accessible=el.ariaLabel?.trim();
-        return (label || accessible)===ticket && (!accessible || accessible===ticket);
-      });
-      if (submit.length!==1 || submit[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
+      const submit=ticketActions();
+      if (submit.length!==1 || controlName(submit[0])!==ticket || submit[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
       // Keep quote labels inside the ticket. Portfolio information elsewhere
       // on the asset page can also contain the word "Fee".
       const panel=ticketPanel(submit[0]);

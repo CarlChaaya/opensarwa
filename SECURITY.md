@@ -4,7 +4,7 @@
 
 OpenSarwa is an independent local connector. Access begins disconnected. An owner's approval cannot grant provider permission. Check the agreements applicable to your accounts, automated access, stored sessions, data use and intended host. Keep access disabled if permission is unclear.
 
-The browser has the full rights of the signed-in account. The default MCP server restricts dashboard automation to visible reads. Supervised trading requires a separate command, client or server. A website can still load resources, make background requests or follow a redirect before the connector rejects it. A dedicated profile and MCP read-only annotations cannot enforce provider-side restrictions.
+The browser has the full rights of the signed-in account. The default MCP server restricts dashboard automation to visible reads. Supervised and direct trading each require a separate command, client or server. A website can still load resources, make background requests or follow a redirect before the connector rejects it. A dedicated profile and MCP read-only annotations cannot enforce provider-side restrictions.
 
 Use a private OS account on a computer you control. Enter sign-in details and verification codes only in the dedicated browser on Sarwa's site. Never paste credentials, session material or codes into an assistant. The interactive review browser has normal account rights. Sign-in, review and disconnect are local operator commands.
 
@@ -28,15 +28,31 @@ CLI output and MCP results can contain private financial data. Use an approved h
 
 Order drafts are local calculations. They do not open a browser, access an account or submit orders. Command arguments may appear in shell history and agent conversations. Only a local operator can open `review --trade`. The window has full account rights.
 
+## Real-money access
+
+**Real order submission and cancellation have not been verified with the broker.** Only use these experimental features if your agreement permits automated trading. Both modes use the saved browser session and require one approved USD Trade account. A preview enters order terms and stops before submission. The website can change. Unknown controls must stop the operation. An on-page Buy or Sell button may itself place an order.
+
 ### Supervised trading
 
-**Real order submission and cancellation have not been verified with the broker.** `trade submit` and `trade cancel` can send real instructions using the saved browser session. Only use this mode if your agreement permits automated trading. The experimental connector follows visible Trade controls, requires one approved Trade account, checks order fields and asks the owner to confirm each real instruction locally. Preview enters the order terms and stops before a submission control. An on-page Buy or Sell button can itself place the order. A second review requires its own confirmation.
+`trade submit` and `trade cancel` ask for a local confirmation each time. A second review requires a second confirmation. The terminal and `createTradingClient()` require an interactive operator. The separate `mcp --trade` mode uses a native Mac prompt for writes. An agent cannot supply approval in a tool argument. These prompts remain in place for the supervised client even when direct trading is enabled.
+
+### Direct live trading
+
+**Direct access permits real orders and cancellations without per-order confirmation.** In a private interactive terminal, `opensarwa login --live` can reuse a valid saved session. Typing `LIVE` authorizes the single approved USD Trade account for this login. `opensarwa status --format json` reports `"live":true` when local authorization is active. That flag does not verify the session with Sarwa.
+
+Treat this as permission for software running under your OS account. The `live` commands, `createLiveClient()` and the separate `mcp --live` server can act on this grant. Matching second-step reviews can proceed automatically. Configuration alone and tool arguments cannot grant live access. Keep the live server away from untrusted agents, content and shared accounts. A local confirmation cannot protect against software controlling your terminal or browser.
+
+The authorization persists across restarts and plain login checks of the same session. Replacing the login with `opensarwa login --renew` clears it. Use `opensarwa live disable` to revoke direct access and keep reads. Remove the live server configuration from your agent too. Use `opensarwa disconnect` to remove the local login. Neither disabling nor disconnecting reverses a submission or cancels orders at Sarwa. An order entered after market close may queue for the next market open. Verify remaining orders in Sarwa.
+
+The account alias is local to the approved dashboard. It is derived from the visible account identity, which may match the labels on another login. Opening `opensarwa review` or `opensarwa review --trade` therefore clears direct access before the interactive window opens. To change accounts, disconnect first and approve the new account list.
+
+### Receipts and recovery
 
 **If you see `order_uncertain`, stop.** A missing receipt, changed terms, cancellation of a second prompt or an interrupted connection after a potentially binding action can leave the outcome unknown. Check the exact order in Sarwa. Never send it again under another reference. “No pending orders” applies only to the visible pending tab. It excludes recurring orders and history and cannot establish whether a prior order filled or was cancelled. The website can change, and synthetic tests cannot establish the behavior of unverified controls.
 
-Use only a trusted device and client. The terminal confirmation protects against accidental submissions. It cannot defend against software controlling the computer, terminal or browser. The separate `mcp --trade` mode requires a native Mac confirmation for writes. A caller cannot supply approval in a tool argument. Never enable trading for untrusted agents.
-
 Private records under `~/.opensarwa-orders` contain an instruction fingerprint and any confirmed order ID and status. When shown by the broker, the local receipt also retains the explicit filled share quantity (`filled_qty`) and average fill price (`average_fill_price`). New submissions include fingerprints of the account with the client reference and the normalized terms. A client reference lookup requires a confirmed receipt for that account. The current order must match the recorded terms. Fingerprints are not encryption and the records must remain private. They survive disconnect to prevent duplicate submissions. Protect this directory like the browser profile. Reusing a client ID replays the original receipt or stops if the result is uncertain. This safeguard applies only to this local store. Sarwa does not receive the client ID. Changing the ID or deleting the records defeats local duplicate protection. Check outstanding orders in Sarwa before removing records. Disconnect removes the browser session and leaves orders at the broker unchanged.
+
+### Paper trading
 
 The paper broker uses synthetic data and the separate `~/.opensarwa-paper` directory. Persistent simulations record validated paper commands, including caller-supplied order IDs. Use synthetic IDs. Never put private identifiers, personal holdings or authentication information into a simulation. No simulation command can reach a trading provider.
 

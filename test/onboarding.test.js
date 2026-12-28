@@ -27,7 +27,9 @@ test('generated local server configuration uses absolute paths and the chosen ac
     '--demo':['--demo'],
     '--balances':['--tools','sarwa_list_accounts'],
     '--read':['--tools','sarwa_list_accounts,sarwa_get_account,sarwa_get_cash,sarwa_get_portfolio,sarwa_list_positions,sarwa_list_activities,sarwa_prepare_order'],
-    '--paper':['--paper']
+    '--paper':['--paper'],
+    '--trade':['--trade'],
+    '--live':['--live']
   };
   for (const [mode,extra] of Object.entries(modes)) {
     const args = [path,'mcp',...extra];
@@ -43,7 +45,7 @@ test('generated local server configuration uses absolute paths and the chosen ac
       assert.ok(toml.includes('args = '+JSON.stringify(args)));
     }
   }
-  for (const args of [['config','other'],['config','codex','--live'],['config','cursor','--paper','--balances'],
+  for (const args of [['config','other'],['config','codex','--unknown'],['config','cursor','--paper','--balances'],
     ['browser','install','--url','PRIVATE'],['mcp','--demo','--paper']]) {
     assert.equal(JSON.parse(run(...args)).status,'blocked');
   }

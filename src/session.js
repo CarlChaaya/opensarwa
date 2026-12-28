@@ -80,7 +80,8 @@ function readGrant() {
       address: z.string(),
       slot: z.enum(slots).default('browser'),
       key: z.string().regex(/^[a-f0-9]{64}$/),
-      inventory: z.string().regex(/^[a-f0-9]{64}$/)
+      inventory: z.string().regex(/^[a-f0-9]{64}$/),
+      live_account: z.string().regex(/^[a-f0-9]{16}$/).optional()
     }).parse(JSON.parse(readFileSync(grant, 'utf8')));
   } catch {
     throw new Blocked('invalid_approval');
@@ -95,7 +96,20 @@ function approval() {
 }
 
 export function status() {
-  return { status: approval() ? 'configured' : 'disconnected', session: 'unchecked' };
+  const state=approval();
+  return {status:state?'configured':'disconnected',session:'unchecked',...(state?.live_account && {live:true})};
+}
+
+// The caller holds the profile lock. Revocation also works if the login expired.
+function clearLive(state) {
+  if (!state?.live_account) return;
+  delete state.live_account;
+  atomicWrite(grant,state);
+}
+
+export async function disableLive() {
+  if (managed()) await exclusive(()=>clearLive(readGrant()));
+  return status();
 }
 
 export async function doctor() {
@@ -245,7 +259,26 @@ export async function macApproval(stage, signal, products = []) {
   if (choice !== 0 || signal.aborted) throw new Blocked('approval_cancelled');
 }
 
-async function authorize(page, guided, once) {
+function tradeAccount(snapshot,account) {
+  const trades=snapshot.accounts.filter(a=>a.product==='Trade');
+  if (!snapshot.inventory.home_balance_reconciled || trades.length!==1 ||
+      trades[0].balance.currency!=='USD' || (account!==undefined && trades[0].alias!==account)) {
+    throw new Blocked('trade_account_required');
+  }
+  return trades[0];
+}
+
+async function approveLive(terminal,snapshot,signal,prefix='') {
+  const {alias}=tradeAccount(snapshot);
+  const prompt=prefix+'Real money · USD Trade account '+alias+'\n'+
+    'Apps and agents using live access on this computer can submit and cancel real orders without further confirmation.\n'+
+    'Type LIVE only if you authorize recurring reads and direct trading and your agreement permits both. Press Return to cancel. ';
+  const answer=await terminal.question(prompt,{signal}).catch(()=>null);
+  if (answer!=='LIVE') throw new Blocked('approval_cancelled');
+  return alias;
+}
+
+async function authorize(page, guided, once, live=false) {
   const terminal = guided ? null : createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
   const cancel = new AbortController();
   terminal?.on('SIGINT', () => cancel.abort());
@@ -283,7 +316,11 @@ async function authorize(page, guided, once) {
     const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
     const products = snapshot.accounts.map(({product, ownership}) =>
       product + ' (' + (ownership === 'unknown' ? 'ownership unverified' : ownership) + ')');
-    if (guided) {
+    let live_account;
+    if (live) {
+      live_account=await approveLive(terminal,snapshot,cancel.signal,
+        'Detected '+products.length+' accounts — '+products.join(', ')+'\n');
+    } else if (guided) {
       if (once) process.stderr.write('Review the account list and choose Check once or Cancel.\n');
       await macApproval(once ? 'approve-once' : 'approve', cancel.signal, products);
     } else {
@@ -294,7 +331,7 @@ async function authorize(page, guided, once) {
       if (confirm !== 'YES') throw new Blocked('approval_cancelled');
     }
     if (cancel.signal.aborted || page.isClosed() || page.url() !== address) throw new Blocked('approval_cancelled');
-    return { address, key, inventory: inventory(snapshot) };
+    return {address,key,inventory:inventory(snapshot),...(live && {live_account})};
   } catch (error) {
     if (error.name === 'AbortError') throw new Blocked('approval_cancelled');
     throw error;
@@ -313,18 +350,9 @@ async function prepareSignIn(guided) {
   }
 }
 
-export async function login(guided = false, renew = false) {
+export async function login(guided = false, renew = false, live = false) {
+  if (live && guided) throw new Blocked('terminal_required');
   await prepareSignIn(guided);
-  if (!renew && approval()) {
-    try {
-      await readAccounts('accounts');
-      return {status:'configured',session:'verified'};
-    } catch (error) {
-      // Only an expired session should lead to a new login. Do not replace
-      // an approval on a network, layout or account identity failure.
-      if (!(error instanceof Blocked) || error.message !== 'sign_in_required') throw error;
-    }
-  }
   if (!managed()) {
     mkdirSync(directory, { mode: 0o700 });
     writeFileSync(marker, '', privateFile);
@@ -333,13 +361,35 @@ export async function login(guided = false, renew = false) {
     // Never recreate the approved slot before commit, even if missing. A
     // crash during sign-in must not pair a staged browser with a prior grant.
     const current = readGrant();
-    if (current) exists(join(directory,current.slot), true);
+    if (current && exists(join(directory,current.slot),true) && !renew) {
+      let snapshot;
+      try {
+        snapshot=await browser(current.slot,false,page=>boundedRead(()=>readApproved(page,current,'accounts')));
+      } catch (error) {
+        // Only an expired session should lead to a new login.
+        if (!(error instanceof Blocked) || error.message!=='sign_in_required') throw error;
+      }
+      if (snapshot) {
+        if (current.live_account) tradeAccount(snapshot,current.live_account);
+        else if (live) {
+          const terminal=createInterface({input:process.stdin,output:process.stderr,historySize:0});
+          const cancel=new AbortController();
+          terminal.on('SIGINT',()=>cancel.abort());
+          terminal.on('close',()=>cancel.abort());
+          try {
+            const live_account=await approveLive(terminal,snapshot,cancel.signal);
+            atomicWrite(grant,{...current,live_account});
+          } finally {terminal.close();}
+        }
+        return {...status(),session:'verified'};
+      }
+    }
     const slot = slots.find(name => name !== current?.slot);
     removeProfile(slot);
     mkdirSync(join(directory,slot), {mode:0o700});
     let committed = false;
     try {
-      const state = await browser(slot,true,page => authorize(page,guided,false));
+      const state = await browser(slot,true,page => authorize(page,guided,false,live));
       atomicWrite(grant, {...state,slot});
       committed = true;
       if (current) removeProfile(current.slot);
@@ -358,6 +408,12 @@ export async function review(trade = false) {
   return exclusive(async () => {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
+    // The user can change logins here. Two profiles can have identical
+    // account labels, so never carry direct access across manual browsing.
+    if (state.live_account) {
+      clearLive(state);
+      process.stderr.write('Direct orders disabled for manual review. To enable them again, run opensarwa login --live.\n');
+    }
     await browser(state.slot, true, async page => {
       page.on('framenavigated', frame => {
         if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
@@ -395,11 +451,14 @@ export function readAccounts(scope, alias) {
 
 // A trade has no cached reads or shared tab. Keep the profile lock from
 // before the duplicate check until any receipt has been recorded.
-export async function withTradeSession(account, task) {
-  if (!managed()) throw new Blocked('permission_required');
+export async function withTradeSession(account, task, live=false) {
+  if (!managed()) throw new Blocked(live?'live_access_required':'permission_required');
   return exclusive(async () => {
     const state = approval();
+    if (live && !state?.live_account) throw new Blocked('live_access_required');
     if (!state) throw new Blocked('permission_required');
+    const liveAccount=live ? state.live_account : undefined;
+    if (live && account!==undefined && account!==liveAccount) throw new Blocked('trade_account_required');
     return task(work => browser(state.slot,false,async page => {
       const start=performance.now();
       let document;
@@ -410,11 +469,7 @@ export async function withTradeSession(account, task) {
       const home = await boundedRead(() => readApproved(page,state,'accounts'));
       page.off('framenavigated',committed);
       const ready=performance.now();
-      const trades = home.accounts.filter(a => a.product === 'Trade');
-      if (!home.inventory.home_balance_reconciled || trades.length !== 1 ||
-          (account!==undefined && trades[0].alias!==account) || trades[0].balance.currency !== 'USD') {
-        throw new Blocked('trade_account_required');
-      }
+      const trade=tradeAccount(home,liveAccount ?? account);
       const safe = url => /^https:\/\/www\.sarwa\.co\/trade(?:[/?#]|$)/.test(url);
       let blocked = false;
       const reject = () => { blocked=true; void page.close().catch(()=>{}); };
@@ -439,9 +494,9 @@ export async function withTradeSession(account, task) {
       }
       validate();
       if (page.url()!==tradeURL) throw new Blocked('unverified_address');
-      return work(page,validate,trades[0].alias,{balance:trades[0].balance,
-        earnings:home.inventory.home_earnings_reconciled ? trades[0].earnings : null,start,ready,document,navigation});
-    }));
+      return work(page,validate,trade.alias,{balance:trade.balance,
+        earnings:home.inventory.home_earnings_reconciled ? trade.earnings : null,start,ready,document,navigation});
+    }),liveAccount);
   });
 }
 
