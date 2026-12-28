@@ -127,13 +127,13 @@ export function summarize(cards, key, summary = {}, scope = 'snapshot') {
       valuation_time: timestamp(fields['as of'] ?? fields['valuation date']),
       fees: money(fields.fees, fields.currency),
       positions: table(positions, 'positions'),
-      activity: table(activity, 'activity', scope === 'activity')
+      activity: table(activity, 'activity', scope === 'activity' || scope === 'verify')
     };
     if (scope === 'details') {
       const unsettled = [fields['unsettled cash'],fields['unsettled funds']].filter(v => v !== undefined);
       account.unsettled_cash = unsettled.length === 1 ? money(unsettled[0],fields.currency) : null;
     }
-    if (scope === 'activity' && activity) {
+    if ((scope === 'activity' || scope === 'verify') && activity) {
       account.activityReport = {observed:activity.length,unsupported:activity.length - (account.activity?.length ?? 0)};
     }
     account.coverage = { ownership: account.ownership === 'unknown' ? 'unknown' : 'visible' };

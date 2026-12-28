@@ -50,7 +50,10 @@ chromium.launch = async options => {
 };
 const launch = chromium.launchPersistentContext.bind(chromium);
 chromium.launchPersistentContext = async (profile, options) => {
-  assert.notEqual(process.argv[2],'verify');
+  if (process.argv[2] === 'verify') {
+    assert.equal(process.argv[3],'--saved');
+    assert.equal(options.headless,true);
+  }
   assert.ok(['browser','browser-next'].some(slot => profile === join(home, '.opensarwa', slot)));
   if (process.env.TEST_PAGE === 'startup') throw new Error('PRIVATE startup');
   if (process.env.TEST_STALL) {
@@ -78,6 +81,27 @@ chromium.launchPersistentContext = async (profile, options) => {
 
 async function fixture(context,options) {
   const address = new URL('/dashboard', loginURL).href;
+  const review = process.argv[2] === 'review';
+  if (review) {
+    context.pages()[0].on('domcontentloaded', () => {
+      const [page] = context.pages();
+      if (page && new URL(page.url()).pathname === '/trade') setTimeout(() => page.close(),250);
+    });
+  }
+  if (process.env.TEST_RECHECK_TIMEOUT) {
+    let homes = 0;
+    const intercept = page => {
+      const goto = page.goto.bind(page);
+      page.goto = async (url,opts) => {
+        if (new URL(url).pathname === '/home' && ++homes === 2) {
+          throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'});
+        }
+        return goto(url,opts);
+      };
+    };
+    for (const page of context.pages()) intercept(page);
+    context.on('page',intercept);
+  }
   if (options.temporary && process.env.TEST_LOG) {
     const log = event => appendFileSync(process.env.TEST_LOG,event + '\n');
     context.on('page', page => {
@@ -91,7 +115,7 @@ async function fixture(context,options) {
   if (process.env.TEST_PAGE === 'timeout') {
     context.pages()[0].goto = async () => { throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'}); };
   }
-  if (options.headless && process.env.TEST_LOG) {
+  if ((options.headless || review) && process.env.TEST_LOG) {
     context.on('request', request => appendFileSync(process.env.TEST_LOG, new URL(request.url()).pathname + '\n'));
     await context.exposeBinding('unexpectedClick', () => appendFileSync(process.env.TEST_LOG, 'click\n'));
     await context.addInitScript(() => addEventListener('click', () => window.unexpectedClick(), true));
@@ -109,7 +133,7 @@ async function fixture(context,options) {
       const home = '/home?initial=false';
       const path = new URL(url).pathname;
       const origin = new URL(loginURL).origin;
-      if (!options.headless && !options.temporary && url !== loginURL) return route.abort();
+      if (!options.headless && !options.temporary && !review && url !== loginURL) return route.abort();
       if (options.temporary && url !== loginURL && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
       if (options.headless && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
       const views = {
@@ -141,7 +165,7 @@ async function fixture(context,options) {
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
       }
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
-      return route.fulfill({ contentType:'text/html', body:views[path] });
+      return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });
     }
     if (url !== (options.headless ? address : loginURL)) return route.abort();
     let body = dashboard(process.env.TEST_AMOUNT);
@@ -164,7 +188,7 @@ async function fixture(context,options) {
   return context;
 }
 
-if (['login','verify'].includes(process.argv[2])) {
+if (['login','verify','review'].includes(process.argv[2])) {
   process.stdin.isTTY = true;
   process.stderr.isTTY = true;
 }

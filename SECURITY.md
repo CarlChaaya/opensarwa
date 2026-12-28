@@ -12,7 +12,7 @@ Use a private OS account on a computer you control. Enter sign-in details and ve
 
 Interactive `opensarwa login` and `opensarwa verify` install the matching Playwright Chromium build if it is missing. No agent tool can start a download or a login. Use `opensarwa verify` for a one-time check in a [nonpersistent browser context](https://playwright.dev/docs/api/class-browsercontext). It leaves any approved profile alone and returns verification results only. On macOS, cancel an unexpected Keychain prompt and avoid [resetting your default Keychain](https://support.apple.com/en-euro/guide/keychain-access/kyca2429/mac).
 
-The private directory `~/.opensarwa` contains an approval, inventory fingerprint, alias key, operation lock and a dedicated Chromium profile. Chromium can retain session material and site caches. Reauthorization stages a fresh profile in the inactive slot (`browser` or `browser-next`). A successful approval atomically changes the active slot. A cancelled replacement discards the staged profile. A process interruption can leave an inactive slot until cleanup.
+The private directory `~/.opensarwa` contains an approval, inventory fingerprint, alias key, operation lock and a dedicated Chromium profile. Chromium can retain session material and site caches. Plain login checks any existing approval first. `verify --saved` checks a saved session without opening a login window. `login --renew` stages a fresh profile in the inactive slot (`browser` or `browser-next`). A successful approval atomically changes the active slot. A cancelled replacement discards the staged profile. A process interruption can leave an inactive slot until cleanup.
 
 Keep the directory outside backups, synchronization, project files and logs. Stop using the connector and run `opensarwa disconnect` when access should end. Local disconnect removes both slots, including interrupted setup state. Sign out or revoke the session with the provider separately.
 
@@ -21,6 +21,8 @@ MCP servers and Node.js clients created with `createClient()` can reuse their mo
 Between requests the browser leaves the dashboard and waits on a blank page. A short-lived empty `idle` file signals that another process can request the browser to close. The profile remains locked until Chromium exits. Disconnect clears local access when it succeeds. If an active read returns `busy` to disconnect, let the read finish and retry disconnect.
 
 CLI output and MCP results can contain private financial data. Use an approved host, restrict the available tools and disable logging of results. The reader writes no balance history, traces, screenshots or page dumps. It never takes a custom URL or selector. Errors use fixed descriptions. The host and terminal can independently record what they receive.
+
+Order drafts are local calculations. They do not open a browser, access an account or submit orders. Command arguments may appear in shell history and agent conversations. Only a local operator can open `review --trade`. The window has full account rights. OpenSarwa does not enter or confirm any order.
 
 The paper broker uses synthetic data and the separate `~/.opensarwa-paper` directory. Persistent simulations record validated paper commands, including caller-supplied order IDs. Use synthetic IDs. Never put private identifiers, personal holdings or authentication information into a simulation. No simulation command can reach a trading provider.
 

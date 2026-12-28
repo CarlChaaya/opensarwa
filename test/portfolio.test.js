@@ -43,6 +43,32 @@ test('a renamed Invest account cannot be opened', async () => {
   assert.equal(page.url(), home);
 });
 
+test('Invest selects the approved visible Home card even when balances are headings or risk is split', async () => {
+  for (const replacement of [
+    ['<div>$250.00</div><div>11.11%', '<h4>$250.00</h4><div>11.11%'],
+    ['Risk 3/7','Risk <span>3</span> / <span>7</span>'],
+    ['<h3>PRIVATE NAME</h3>', '<span>PRIVATE NAME</span>']
+  ]) {
+    await page.goto(home);
+    await page.setContent(investHome.replace(...replacement));
+    const a = (await readDashboard(page,home,key,500)).accounts[0];
+    await readPortfolio(page,a,key,'positions');
+    assert.equal(reconcilePositions(a),true);
+    assert.doesNotMatch(JSON.stringify(a),/PRIVATE|TEST|accountNumber/);
+  }
+});
+
+test('a second copy of the same Invest card blocks selection even with different heading markup', async () => {
+  const a = await setup();
+  await page.locator('button').evaluate(el => {
+    const copy = el.cloneNode(true);
+    copy.querySelector('h3').outerHTML = '<span>PRIVATE NAME</span>';
+    el.after(copy);
+  });
+  await assert.rejects(readPortfolio(page,a,key,'positions'),{message:'duplicate_account'});
+  assert.equal(page.url(),home);
+});
+
 test('Invest skips a card with competing headings instead of selecting the first name', async () => {
   const account = await setup();
   await page.locator('h3').evaluate(title => {

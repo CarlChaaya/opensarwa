@@ -62,10 +62,11 @@ function inventory({address, settling, scope, target}) {
       return result.join(' ').replace(/\s+/g, ' ').replace(/\$\s+/g, '$').replace(/\s+%/g, '%');
     };
     const buttons = all(document, 'button,[role=button]');
-    const accounts = buttons.map(words).filter(s => /\bAccount Balance Earnings\b/i.test(s));
+    const accounts = buttons.map(button => ({button,label:words(button)}))
+      .filter(({label}) => /\bAccount Balance Earnings\b/i.test(label));
     if (!accounts.length || accounts.length > 50) return false;
     const cards = [];
-    for (const label of accounts) {
+    for (const {label,button} of accounts) {
       const match = /^(.{1,120}?) (?:Risk ([1-7])\s*\/\s*7 )?Account Balance Earnings ([-+]?\$[\d,.]+) ([-+]?[\d,.]+)% ([-+]?\$[\d,.]+)$/i.exec(label);
       if (!match) return false;
       const [, name, risk, balance, returns, earnings] = match;
@@ -74,6 +75,12 @@ function inventory({address, settling, scope, target}) {
       cards.push({ fields: { product, 'account name': name, currency: 'USD',
         balance: balance.replace(/[+$]/g, ''), earnings: earnings.replace(/[+$]/g, ''),
         returns: returns.replace('+',''), risk } });
+      // Only the selection call retains an in-page reference. Do not return
+      // controls to ordinary readers, or select links or form submissions.
+      if (scope === 'invest-card' && risk && !button.closest('a[href],form') &&
+          !button.querySelector('a[href],input,textarea,select,[contenteditable]')) {
+        cards.at(-1).button = button;
+      }
     }
     const totals = all(document, 'div,span,p,h1,h2,h3').filter(node =>
       !node.children.length && /^overall balance$/i.test(node.innerText.trim()));
@@ -98,7 +105,7 @@ function inventory({address, settling, scope, target}) {
 
   const labels = ['product','account number','account id','account name','portfolio name','ownership',
     'balance','account value','portfolio value','currency','as of','valuation date'];
-  if (scope === 'positions') labels.push('cash');
+  if (scope === 'positions' || scope === 'verify') labels.push('cash');
   if (scope === 'details') labels.push('unsettled funds','unsettled cash');
   if (['details','snapshot'].includes(scope)) labels.push('fees','cash','invested value','buying power','available to withdraw');
   const label = el => text(el).toLowerCase().replace(/:$/, '');
@@ -154,7 +161,7 @@ function inventory({address, settling, scope, target}) {
       const name = label(table.caption);
       const type = ['positions', 'holdings'].includes(name) ? 'positions' :
         ['activity', 'transactions'].includes(name) ? 'activity' : null;
-      if (!type || (scope !== 'snapshot' && scope !== type)) continue;
+      if (!type || (scope !== 'snapshot' && scope !== 'verify' && scope !== type)) continue;
       if (type in card) return { error: 'inventory' };
       card[type] = readTable(table, type === 'positions' ?
         ['symbol','ticker','quantity','market value','currency'] : ['date','type','status','amount','currency']);
@@ -164,6 +171,31 @@ function inventory({address, settling, scope, target}) {
   const count = heading.exec(text(title))[1];
   if (!cards.length || cards.length > 50 || (count && Number(count) !== cards.length)) return false;
   return { cards };
+}
+
+// Use exactly the Home parser that established identity. Keep the element
+// itself in Chromium so a reordering cannot redirect an indexed locator.
+export async function investButton(page, alias, key, accepts) {
+  const address = dashboardURL(page.url());
+  const view = await page.evaluateHandle(inventory,{address,scope:'invest-card'});
+  try {
+    const data = await view.evaluate(v => v?.cards ? {
+      cards:v.cards.map(({fields}) => ({fields})),overall:v.overall,earnings:v.earnings
+    } : {error:v?.error});
+    if (data.error === 'auth') throw new Blocked('sign_in_required');
+    if (!data.cards || !data.overall || page.url() !== address) throw new Blocked('inventory_changed');
+    const snapshot = summarize(data.cards,key,data,'accounts');
+    const index = snapshot.accounts.findIndex(a => a.product === 'Invest' && a.alias === alias);
+    if (index < 0 || (accepts && !accepts(snapshot))) throw new Blocked('inventory_changed');
+    const handle = await view.evaluateHandle((v,i) => v.cards[i].button,index);
+    if (!handle.asElement()) {
+      await handle.dispose();
+      throw new Blocked('unverified_layout');
+    }
+    return handle.asElement();
+  } finally {
+    await view.dispose();
+  }
 }
 
 export async function readDashboard(page, address, key, timeout = 12_000, scope = 'snapshot', target) {

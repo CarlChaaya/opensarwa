@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Blocked, accountAlias } from './values.js';
+import { Blocked } from './values.js';
+import { investButton } from './dashboard.js';
 import { investActivity, investPositions } from './invest.js';
 
 const detail = '/home/invest/account-detail';
@@ -71,29 +72,19 @@ async function panel(page, mode) {
   return data;
 }
 
-export async function readPortfolio(page, account, key, scope = 'snapshot') {
+export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress) {
   check(page, '/home');
-  const cards = await page.getByRole('button', { name:/^.{1,120} Risk [1-7]\/7 Account Balance Earnings [-+]?\$/i }).all();
-  let selected;
-  for (const card of cards) {
-    // Read the current labels in one call. A re-render between count() and
-    // innerText() could otherwise leave us waiting for a vanished heading.
-    const headings = await card.getByRole('heading').allInnerTexts();
-    if (headings.length !== 1) continue;
-    const name = headings[0].replace(/\s+/g, ' ').trim();
-    if (accountAlias('Invest', name, key) === account.alias) {
-      if (selected) throw new Blocked('duplicate_account');
-      selected = card;
-    }
-  }
-  if (!selected) throw new Blocked('inventory_changed');
+  const selected = await investButton(page,account.alias,key,accepts);
+  progress?.('Verified Invest account on Home.');
   const click = async (role, name) => page.getByRole(role, { name, exact:true }).click({ timeout:3_000 });
   try {
-    await selected.click({ timeout:3_000 });
+    try { await selected.click({ timeout:3_000 }); }
+    finally { await selected.dispose(); }
     const stats = await panel(page, 'stats');
     account.net_deposits = { amount:stats.deposits, currency:'USD' };
     const source = check(page, detail);
     if (!source.search) throw new Blocked('inventory_changed');
+    progress?.('Verified Invest detail panel.');
     if (scope === 'details') return;
     const transactions = async () => {
       await click('tab', 'transactions');

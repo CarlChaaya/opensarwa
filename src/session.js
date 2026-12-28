@@ -165,7 +165,7 @@ function inventory(snapshot) {
 }
 
 async function openPage(page, address) {
-  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:address === loginURL ? 45_000 : 12_000 }).catch(error => {
+  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:address === loginURL ? 45_000 : 30_000 }).catch(error => {
     if (error.name === 'TimeoutError') throw new Blocked('timeout');
     throw error;
   });
@@ -257,8 +257,18 @@ async function prepareSignIn(guided) {
   }
 }
 
-export async function login(guided = false) {
+export async function login(guided = false, renew = false) {
   await prepareSignIn(guided);
+  if (!renew && approval()) {
+    try {
+      await readAccounts('accounts');
+      return {status:'configured',session:'verified'};
+    } catch (error) {
+      // Only an expired session should lead to a new login. Do not replace
+      // an approval on a network, layout or account identity failure.
+      if (!(error instanceof Blocked) || error.message !== 'sign_in_required') throw error;
+    }
+  }
   if (!managed()) {
     mkdirSync(directory, { mode: 0o700 });
     writeFileSync(marker, '', privateFile);
@@ -286,7 +296,7 @@ export async function login(guided = false) {
 
 // Interactive comparison with the signed-in site. No data leaves this command.
 // Never expose a visible, full-rights session as an MCP tool.
-export async function review() {
+export async function review(trade = false) {
   if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Blocked('terminal_required');
   if (!managed()) throw new Blocked('permission_required');
   return exclusive(async () => {
@@ -299,8 +309,16 @@ export async function review() {
         }
       });
       await openPage(page, state.address);
-      if (inventory(await readDashboard(page, state.address, state.key)) !== state.inventory) {
-        throw new Blocked('inventory_changed');
+      const home = await readDashboard(page,state.address,state.key,undefined,'accounts');
+      if (inventory(home) !== state.inventory) throw new Blocked('inventory_changed');
+      if (trade) {
+        if (!home.inventory.home_balance_reconciled || home.accounts.filter(a => a.product === 'Trade').length !== 1) {
+          throw new Blocked('unsupported_view');
+        }
+        const address = 'https://www.sarwa.co/trade';
+        await openPage(page,address);
+        if (page.url() !== address) throw new Blocked('unverified_address');
+        process.stderr.write('Manual review only. No order has been entered or sent by OpenSarwa.\n');
       }
       process.stderr.write('Review the displayed figures privately. Close the browser to finish.\n');
       await page.waitForEvent('close', { timeout: 300_000 }).catch(error => {
@@ -336,7 +354,7 @@ export async function withReader(work) {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
     return browser(state.slot,false,page => work({
-      read:(scope,alias) => boundedRead(() => readApproved(page,state,scope,alias)),
+      read:(scope,alias,progress,checkpoint) => boundedRead(() => readApproved(page,state,scope,alias,progress,checkpoint)),
       validate() {
         const current = approval();
         if (!current || Object.keys(state).some(k => current[k] !== state[k])) throw new Blocked('permission_required');
@@ -358,37 +376,49 @@ export function positionCheck(a) {
   return 'insufficient_evidence';
 }
 
-export async function verify(guided = false) {
+function checkFlags(result) {
+  return {
+    home_balance_reconciled:result.inventory.home_balance_reconciled ?? null,
+    home_earnings_reconciled:result.inventory.home_earnings_reconciled ?? null,
+    checks:result.accounts.map(a => ({
+      source:a.source ?? 'overview',
+      positions:positionCheck(a),
+      activity:a.activity?.length ? 'visible' : 'unknown',
+      ambiguous:a.activity?.some(row => row.indistinguishable) ?? null,
+      unsupported:a.activityReport?.unsupported == null ? null : a.activityReport.unsupported > 0
+    }))
+  };
+}
+
+async function checkSession(session, perform) {
+  let partial;
+  const progress = message => process.stderr.write(message + '\n');
+  const checkpoint = (result,stage) => { partial = {stage,...checkFlags(result)}; };
+  progress('Checking balances and holdings. No further approval needed.');
+  try {
+    const result = await perform(progress,checkpoint);
+    return {status:'checked',session,...checkFlags(result)};
+  } catch (error) {
+    // A timeout may retain only check flags. An identity, authorization or
+    // navigation failure invalidates everything, including earlier checks.
+    if (!partial || !(error instanceof Blocked) || error.message !== 'timeout') throw error;
+    return {status:'incomplete',session,reason:'timeout',...partial};
+  }
+}
+
+export async function verify(guided = false, saved = false) {
+  if (saved) return checkSession('reused',(progress,checkpoint) =>
+    withReader(({read}) => read('verify',undefined,progress,checkpoint)));
   await prepareSignIn(guided);
   return browser(null,true,async context => {
     const state = await temporaryTab(context, page => authorize(page,guided,true));
-    const {positions,activity} = await boundedRead(async () => {
-      process.stderr.write('Checking balances and holdings. No further approval needed.\n');
-      const progress = message => process.stderr.write(message + '\n');
-      const check = scope => temporaryTab(context, page => readApproved(page,state,scope,undefined,progress));
-      const positions = await check('positions');
-      process.stderr.write('Checking recent activity.\n');
-      return {positions,activity:await check('activity')};
-    });
-    return {
-      status:'checked', session:'closed',
-      home_balance_reconciled:positions.inventory.home_balance_reconciled ?? null,
-      home_earnings_reconciled:positions.inventory.home_earnings_reconciled ?? null,
-      checks:positions.accounts.map(a => {
-        const events = activity.accounts.find(row => row.alias === a.alias);
-        return {
-          source:a.source ?? 'overview',
-          positions:positionCheck(a),
-          activity:events.activity?.length ? 'visible' : 'unknown',
-          ambiguous:events.activity?.some(row => row.indistinguishable) ?? null,
-          unsupported:events.activityReport?.unsupported == null ? null : events.activityReport.unsupported > 0
-        };
-      })
-    };
+    return checkSession('closed',(progress,checkpoint) => boundedRead(() =>
+      temporaryTab(context,page => readApproved(page,state,'verify',undefined,progress,checkpoint))));
   });
 }
 
-async function readApproved(page,state,scope,alias,progress) {
+async function readApproved(page,state,scope,alias,progress,checkpoint) {
+  const verifying = scope === 'verify';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
   let pending, rejected;
@@ -444,7 +474,8 @@ async function readApproved(page,state,scope,alias,progress) {
         if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
       }
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
-      await readPortfolio(page, account, state.key, scope);
+      checkpoint?.(result,'invest');
+      await readPortfolio(page, account, state.key, scope, view => inventory(view) === state.inventory, progress);
       if (scope !== 'snapshot') account.source = 'invest';
     }
     const trades = result.accounts.filter(a => a.product === 'Trade');
@@ -452,26 +483,30 @@ async function readApproved(page,state,scope,alias,progress) {
       const [account] = trades;
       if (scope !== 'snapshot') account.source = 'trade';
       if (scope !== 'activity') {
+        checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
         await visit('https://www.sarwa.co/trade');
         const holdings = await readTrade(page, undefined, scope === 'details',
-          scope === 'positions' ? account.balance : undefined);
+          scope === 'positions' || verifying ? account.balance : undefined);
         if (holdings?.cash) account.cash = holdings.cash;
         if (holdings?.positions?.length) account.positions = holdings.positions;
       }
-      if (scope === 'activity' || scope === 'snapshot') {
+      if (scope === 'activity' || scope === 'snapshot' || verifying) {
+        checkpoint?.(result,'activity');
+        if (verifying) progress?.('Checking recent activity.');
         progress?.('Checking Trade activity.');
         await visit('https://www.sarwa.co/trade/transactions');
         const report = await readActivity(page, undefined, true);
         if (report?.rows?.length) account.activity = report.rows;
-        if (scope === 'activity') account.activityReport = report;
+        if (scope === 'activity' || verifying) account.activityReport = report;
       }
     }
     // Only on a disagreement, recheck the approved overview once.
     // The later provider balance is authoritative even if it still differs.
-    if (scope === 'positions') {
+    if (scope === 'positions' || verifying) {
       const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
       if (mismatches.length) {
+        checkpoint?.(result,'balance_recheck');
         progress?.('Rechecking balances on Home.');
         await visit(state.address);
         const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');

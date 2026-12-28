@@ -26,7 +26,7 @@ test('generated local server configuration uses absolute paths and the chosen ac
   const modes = {
     '--demo':['--demo'],
     '--balances':['--tools','sarwa_list_accounts'],
-    '--read':['--tools','sarwa_list_accounts,sarwa_get_account,sarwa_list_positions,sarwa_list_activities'],
+    '--read':['--tools','sarwa_list_accounts,sarwa_get_account,sarwa_list_positions,sarwa_list_activities,sarwa_prepare_order'],
     '--paper':['--paper']
   };
   for (const [mode,extra] of Object.entries(modes)) {

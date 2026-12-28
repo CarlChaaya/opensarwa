@@ -4,13 +4,14 @@ import { accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
 import { details, positions, activities } from './reads.js';
 import { paperOperations } from './paper.js';
+import { prepare } from './orders.js';
 import { table, verificationTable } from './table.js';
 import { run } from './errors.js';
 import { Blocked } from './values.js';
 import { z } from 'zod';
 import pkg from '../package.json' with {type:'json'};
 
-const operations = [accounts, details, positions, activities];
+const operations = [accounts, details, positions, activities, prepare];
 const help = `OpenSarwa
 
   opensarwa login                         Sign in privately and approve account access
@@ -24,13 +25,15 @@ Account reads display tables in Terminal and JSON when piped.
 opensarwa demo --format table
 opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper]
 opensarwa browser install [--dry-run]
-opensarwa verify [--guided | --confirm-permission]
+opensarwa verify [--saved | --guided | --confirm-permission]
 opensarwa mcp --demo
 opensarwa accounts list [--format table | --schema]
 opensarwa accounts get --account <id>
 opensarwa positions list [--account <id>]
 opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
-opensarwa doctor | status | login [--guided | --confirm-permission] | review | snapshot | disconnect
+opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
+opensarwa review --trade                 Open Sarwa Trade for manual review only
+opensarwa doctor | status | login [--renew | --guided | --confirm-permission] | review | snapshot | disconnect
 opensarwa mcp [--tools sarwa_list_accounts,sarwa_list_positions]
 opensarwa paper accounts list | paper accounts get --account paper-usd
 opensarwa paper orders preview | submit | get | list | cancel | replace
@@ -87,14 +90,18 @@ async function dispatch(args) {
     return op.call(parseOptions(op,args.slice(2)));
   }
   if (paper) throw new Blocked('invalid_command');
+  if (args.length === 2 && args[0] === 'review' && args[1] === '--trade') return review(true);
   if (args[0] === 'orders') throw new Blocked(['list','get'].includes(args[1]) ? 'unsupported_view' : 'live_trading_unavailable');
   if (args[0] === 'portfolio' && args[1] === 'history') throw new Blocked('unsupported_view');
-  if (['login','verify'].includes(args[0]) &&
-      (args.length === 1 || (args.length === 2 && ['--guided','--confirm-permission'].includes(args[1])))) {
+  if (args.length === 2 && args[0] === 'verify' && args[1] === '--saved') return verify(false,true);
+  if (['login','verify'].includes(args[0]) && (args.length === 1 ||
+      (args.length === 2 && (['--guided','--confirm-permission'].includes(args[1]) ||
+       (args[0] === 'login' && args[1] === '--renew'))))) {
     const guided = args[1] === '--guided';
     if (args[0] === 'verify') return verify(guided);
-    const result = await login(guided);
-    process.stderr.write('Connected. Check your balances with opensarwa accounts list\n');
+    const result = await login(guided,args[1] === '--renew' || args[1] === '--confirm-permission');
+    const state = result.session === 'verified' ? 'Already connected.' : 'Connected.';
+    process.stderr.write(state + ' Check your balances with opensarwa accounts list\n');
     return result;
   }
   if (args.length === 1) {
@@ -132,10 +139,11 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','positions','activities','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','positions','activities','orders','demo','paper'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);
+  if (result.status === 'incomplete') process.exitCode = 1;
   if (result.data && (formatted ? args.at(-1) === 'table' : process.stdout.isTTY)) return table(result.data);
   if (!formatted && process.stdout.isTTY) {
     if (args[0] === 'login') return;

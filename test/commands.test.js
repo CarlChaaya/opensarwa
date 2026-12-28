@@ -41,7 +41,7 @@ async function command(args, extra = {}, fixture = true, checkPrompt) {
   checkPrompt?.(err);
   if (extra.TEST_TTY) return {out,err,code};
   const result = JSON.parse(out);
-  assert.equal(code, result.status === 'blocked' ? 1 : 0);
+  assert.equal(code, ['blocked','incomplete'].includes(result.status) ? 1 : 0);
   return result;
 }
 
@@ -98,8 +98,7 @@ test('one-time check covers Invest panels and Trade together and reports the las
   assert.deepEqual(result.checks.map(c => [c.source,c.positions,c.activity]),
     [['invest','matched','visible'],['trade','matched','visible']]);
   assert.deepEqual(readFileSync(visits,'utf8').trim().split('\n'),[
-    'opened','/login','closed','opened','/home','/trade','closed',
-    'opened','/home','/trade/transactions','closed'
+    'opened','/login','closed','opened','/home','/trade','/trade/transactions','closed'
   ]);
   assert.equal(existsSync(directory),false);
 });
@@ -136,11 +135,48 @@ test('plain login and verify provision missing Chromium only during interactive 
     assert.match(prompt,/opensarwa accounts list/);
   });
   assert.equal(connected.status,'configured');
-  const cancelled = await command(['login'],{TEST_CONFIRM:'NO'});
+  const cancelled = await command(['login','--renew'],{TEST_CONFIRM:'NO'});
   assert.equal(cancelled.reason,'approval_cancelled');
   assert.equal((await command(['accounts','list'],{TEST_PAGE:'cards'})).status,'partial');
   assert.equal(readFileSync(log,'utf8'),'install\n'.repeat(4));
   await command(['disconnect']);
+});
+
+test('repeat login validates the saved session and diagnostics reuse it without an approval prompt', async () => {
+  const fixture = {TEST_PAGE:'cards',TEST_LOG:join(home,'saved-reads')};
+  assert.equal((await command(['verify','--saved'],fixture)).reason,'permission_required');
+  await command(['login'],fixture);
+  try {
+    const key = join(directory,'permission.json');
+    const before = readFileSync(key,'utf8');
+    const noPrompt = text => assert.doesNotMatch(text,/Type YES|press Enter|XYZ|USD|\$|\.00/);
+    const reuse = await command(['login'],{...fixture,TEST_CONFIRM:'NO'},true,noPrompt);
+    assert.deepEqual(reuse,{status:'configured',session:'verified'});
+    const result = await command(['verify','--saved'],fixture,true,noPrompt);
+    assert.equal(result.status,'checked');
+    assert.equal(result.session,'reused');
+    assert.equal(result.checks[0].positions,'matched');
+    assert.equal(result.checks[0].activity,'visible');
+    assert.equal(readFileSync(fixture.TEST_LOG,'utf8'),'/home\n/home\n/trade\n/trade/transactions\n');
+    assert.equal(readFileSync(key,'utf8'),before);
+    assert.equal((await command(['login'],{TEST_PAGE:'overview'},true,noPrompt)).reason,'inventory_changed');
+    assert.equal((await command(['verify','--saved'],{TEST_PAGE:'cards',TEST_STATUS:'401'},true,noPrompt)).reason,'sign_in_required');
+    assert.equal(readFileSync(key,'utf8'),before);
+  } finally { await command(['disconnect']); }
+});
+
+test('a late Home timeout preserves only completed check flags, never accepting a discrepancy', async () => {
+  const fixture = {TEST_PAGE:'combined',TEST_TIMING:'mismatch',TEST_RECHECK_TIMEOUT:'1'};
+  const result = await command(['verify'],fixture);
+  assert.equal(result.status,'incomplete');
+  assert.equal(result.reason,'timeout');
+  assert.equal(result.stage,'balance_recheck');
+  assert.equal(result.session,'closed');
+  assert.equal(result.home_balance_reconciled,true);
+  assert.deepEqual(result.checks.map(c => [c.source,c.positions,c.activity]),
+    [['invest','matched','visible'],['trade','mismatch','visible']]);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|TEST|XYZ|USD|\.00|[a-f0-9]{16}/);
+  assert.equal((await command(['verify'],{TEST_PAGE:'cards',TEST_TIMING:'changed'})).reason,'inventory_changed');
 });
 
 test('interactive setup, independent CLI and MCP reads, expiry, changed inventory and local disconnect', async () => {
@@ -699,4 +735,19 @@ test('unreconciled holdings are checked again even on an immediate repeat',async
     await client.close();
     await command(['disconnect']);
   }
+});
+
+test('manual Trade review requires an operator and the approved Trade account and only opens the dashboard',async () => {
+  const visits = join(home,'manual-review');
+  const fixture = {TEST_PAGE:'cards',TEST_LOG:visits};
+  assert.equal((await command(['review','--trade'],{},false)).reason,'terminal_required');
+  assert.equal((await command(['review','--trade'])).reason,'permission_required');
+  await command(['login'],fixture);
+  try {
+    assert.equal((await command(['review','--trade'],fixture)).status,'configured');
+    assert.equal(readFileSync(visits,'utf8'),'/home\n/trade\n');
+    assert.equal((await command(['review','--trade'],{...fixture,TEST_PAGE:'overview'})).reason,'inventory_changed');
+    assert.equal(readFileSync(visits,'utf8'),'/home\n/trade\n/home\n');
+    assert.equal((await command(['review','--trade','--symbol','XYZ'],fixture)).reason,'invalid_command');
+  } finally { await command(['disconnect']); }
 });

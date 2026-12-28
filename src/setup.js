@@ -8,7 +8,7 @@ export function clientConfig(client, mode = '--demo') {
   const profiles = {
     '--demo':['--demo'],
     '--balances':['--tools','sarwa_list_accounts'],
-    '--read':['--tools','sarwa_list_accounts,sarwa_get_account,sarwa_list_positions,sarwa_list_activities'],
+    '--read':['--tools','sarwa_list_accounts,sarwa_get_account,sarwa_list_positions,sarwa_list_activities,sarwa_prepare_order'],
     '--paper':['--paper']
   };
   if (!Object.hasOwn(profiles,mode)) throw new Blocked('invalid_command');

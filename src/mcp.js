@@ -24,7 +24,8 @@ export async function serve(operations, {paper = false, demo = false, includeSna
   for (const op of operations) {
     server.registerTool(op.name, {
       description:op.description, inputSchema:op.params, outputSchema:op.output,
-      annotations:paper || demo ? {readOnlyHint:!op.write,destructiveHint:!!op.write,openWorldHint:false} : annotations
+      annotations:paper || demo || op.name === 'sarwa_prepare_order'
+        ? {readOnlyHint:!op.write,destructiveHint:!!op.write,openWorldHint:false} : annotations
     }, async args => response(await op.call(args,reader)));
   }
   if (reader) {

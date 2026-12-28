@@ -25,6 +25,13 @@ function details(item) {
 }
 
 export function table(data) {
+  if (data.status === 'draft') {
+    const {symbol,side,type,qty,notional,limit_price} = data.order;
+    const size = qty ? qty + ' shares' : notional + ' USD';
+    const lines = ['Order draft · Not submitted',label(side) + ' ' + symbol + ' · ' + size + ' · ' + label(type)];
+    if (limit_price) lines.push('Limit ' + limit_price + ' USD per share · Gross at limit before fees ' + display(data.gross_at_limit));
+    return [...lines,data.review,'Open Sarwa Trade manually with opensarwa review --trade'].join('\n');
+  }
   if (data.source === 'paper') {
     const entries = data.orders ?? data.positions ?? data.activity ?? data.history;
     const body = entries ? records(entries) : details(data.order ?? data.account ?? data.accounts?.[0] ?? data);
@@ -67,8 +74,11 @@ export function table(data) {
 // deliberately excludes amounts, account IDs and transaction details.
 export function verificationTable(result) {
   const state = value => value == null ? 'unverified' : value ? 'matched' : 'mismatch';
-  const lines = ['Temporary session closed. No sign-in saved.',
+  const lines = [result.session === 'reused' ? 'Checked the saved sign-in.' : 'Temporary session closed. No sign-in saved.',
     'Home balance ' + state(result.home_balance_reconciled) + ' · Earnings ' + state(result.home_earnings_reconciled)];
+  if (result.status === 'incomplete') {
+    lines.unshift('Incomplete check. Timed out during ' + result.stage.replaceAll('_',' ') + '.');
+  }
   for (const row of result.checks) {
     const flags = [row.ambiguous && 'possible repeats', row.unsupported && 'unsupported rows'].filter(Boolean);
     lines.push(label(row.source) + ' · Holdings ' + row.positions.replaceAll('_',' ') +

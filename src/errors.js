@@ -37,7 +37,7 @@ export const explanations = {
   duplicate_account: 'Two accounts have the same identity. No values were returned.',
   identity_unverified: 'A displayed product or account identity could not be verified.',
   balance_unverified: 'An account balance or currency could not be verified.',
-  inventory_changed: 'The visible accounts or ownership changed. Review them again before reading.',
+  inventory_changed: 'The approved account list could not be matched. Review it privately before running opensarwa login --renew.',
   unavailable: 'The operation failed. Check the private profile, Chromium installation and connection.'
 };
 
