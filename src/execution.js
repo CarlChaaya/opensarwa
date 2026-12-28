@@ -12,18 +12,23 @@ import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
 
-const params=order.safeExtend({account:id,symbol:z.string().regex(/^[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?$/).toUpperCase()})
+// A broker fill can be more precise than the independent draft and paper book.
+const shares=z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,9})?$/);
+const params=order.safeExtend({account:id,qty:shares.regex(/[1-9]/).optional(),
+  symbol:z.string().regex(/^[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?$/).toUpperCase()})
   .refine(o=>o.side!=='sell' || !!o.qty,'Sell by share quantity.');
 const clientId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
 const receipt=z.strictObject({
   order_id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
+  filled_qty:shares.optional(),
+  average_fill_price:money.extend({amount:z.string().regex(/^\d+(?:\.\d{1,8})?$/),currency:z.literal('USD')}).optional(),
   status:z.enum(['pending','submitted','accepted','partially_filled','filled','rejected','cancelled','cancel_pending','expired'])
 });
 const lookup=input({account:id,id:receipt.shape.order_id});
 const details=receipt.extend({
   symbol:order.shape.symbol,side:order.shape.side,type:order.shape.type,
-  qty:decimal.nullable(),notional:decimal.nullable(),limit_price:decimal.nullable(),
-  filled_qty:decimal.nullable(),average_fill_price:money.nullable()
+  qty:shares.nullable(),notional:decimal.nullable(),limit_price:decimal.nullable(),
+  filled_qty:shares.nullable(),average_fill_price:receipt.shape.average_fill_price.unwrap().nullable()
 });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const hash=z.string().regex(/^[a-f0-9]{64}$/);

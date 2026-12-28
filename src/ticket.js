@@ -41,8 +41,11 @@ function inspect({step,order,original,diagnose=false}) {
   const receipt = receiptTitles.length>0;
   const units = (n,places=8) => {
     const [whole,part='']=n.split('.');
+    if (part.length>places) throw Error();
     return BigInt(whole+part.padEnd(places,'0'));
   };
+  const shareUnits=n=>units(n,9);
+  const shareScale=10n**9n;
   if (step==='inlineResult') {
     if (receipt && (review || final.length)) return invalid;
     step=receipt ? 'receipt' : 'review';
@@ -152,8 +155,23 @@ function inspect({step,order,original,diagnose=false}) {
         // An ordinary Buy/Sell button could itself be an order action.
         if (step==='inlineSide') {
           if (correctSide) return {ready:true};
-          const tabs=find(root,'[role=tab][aria-selected=false],button[aria-pressed=false],[role=button][aria-pressed=false]');
-          return match(tabs.filter(el=>!el.closest('form,a') && named(el,new RegExp('^'+verb+'$','i')))) || invalid;
+          const controls=find(root,'button,[role=button],[role=tab],[role=radio]');
+          const selector=match(controls.filter(el=>named(el,new RegExp('^'+verb+'$','i'))));
+          if (!selector || (!selector.error && selector.matches(':disabled,[aria-disabled=true]'))) {
+            return side==='sell' ? {missing:'sell'} : invalid;
+          }
+          if (selector.error || selector.form || selector.closest('form,a,[aria-disabled=true]') ||
+              selector.querySelector('a,button,input,select,textarea') ||
+              selector.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]')) return invalid;
+          const group=selector.closest('[role=tablist]');
+          if (group && selector.matches('[role=tab]:not([aria-selected])')) {
+            const tabs=find(group,'[role=tab]');
+            const other=tabs.find(tab=>tab!==selector);
+            return tabs.length===2 && other?.matches('[aria-selected=true]') &&
+              named(other,side==='sell'?/^Buy$/i:/^Sell$/i) ? selector : invalid;
+          }
+          return selector.matches('[role=tab][aria-selected=false],[role=tab][data-state=inactive],'+
+            '[role=radio][aria-checked=false],button[aria-pressed=false],[role=button][aria-pressed=false]') ? selector : invalid;
         }
         if (!correctSide) return false;
         if (current===expectedMode.toLowerCase()) return {ready:true};
@@ -191,7 +209,7 @@ function inspect({step,order,original,diagnose=false}) {
         const i=labels.indexOf(key);
         if (i<0 || i!==labels.lastIndexOf(key)) return null;
         const s=labels.slice(i+key.length).split(' ',1)[0];
-        const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,10})?)$/).exec(s);
+        const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,9})?)$/).exec(s);
         if (!m || s.length>28) return null;
         const n=m[1].replaceAll(',','');
         return usd ? {amount:n,currency:'USD'} : n;
@@ -210,16 +228,16 @@ function inspect({step,order,original,diagnose=false}) {
       // Check the displayed fractional estimate at its quoted precision.
       const gross=units(estimated_value.amount),cost=gross+units(fee.amount);
       const priceUnits=units(price.amount);
-      const gap=priceUnits*units(shares,10)-gross*10n**10n;
+      const gap=priceUnits*shareUnits(shares)-gross*shareScale;
       const places=Math.max(5,shares.split('.')[1]?.length ?? 0);
-      const tolerance=(qty ? 0n : priceUnits*10n**BigInt(10-places))+10n**16n;
+      const tolerance=(qty ? 0n : priceUnits*10n**BigInt(9-places))+10n**6n*shareScale;
       if ((gap<0n ? -gap : gap)>tolerance ||
           ![estimated_value,fee].every(v=>/^\d+(?:\.\d{1,2})?$/.test(v.amount))) return invalid;
       let checks='passed';
       if (side==='buy' && cost>units(buying_power.amount)) checks='insufficient_buying_power';
       if (side==='sell') {
         if (units(fee.amount)>=gross) return invalid;
-        if (units(qty,10)>units(available_shares,10)) checks='insufficient_shares';
+        if (shareUnits(qty)>shareUnits(available_shares)) checks='insufficient_shares';
       }
       if (step==='estimate') return {review:{...quote,checks}};
       if (checks!=='passed') return invalid;
@@ -253,7 +271,8 @@ function inspect({step,order,original,diagnose=false}) {
   const number = (str,usd=false) => {
     const match=usd ? /^(?:\$\s*([\d,.]+)(?: USD)?|([\d,.]+) USD)$/.exec(str) : /^([\d,.]+)(?: shares?)?$/i.exec(str);
     const n=match && (match[1] || match[2]);
-    if (!n || !/^(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,8})?$/.test(n) || n.length>24) throw Error();
+    if (!n || !/^(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,9})?$/.test(n) ||
+        (usd && /\.\d{9}$/.test(n)) || n.length>24) throw Error();
     return n.replaceAll(',','');
   };
   const usd=amount=>({amount,currency:'USD'});
@@ -296,37 +315,48 @@ function inspect({step,order,original,diagnose=false}) {
     const filled=value(/^(filled quantity|filled shares)$/i);
     const filled_qty=filled===null ? null : number(filled);
     if (filled_qty!==null) {
-      const done=units(filled_qty), requested=size===null ? null : units(number(size));
+      const done=shareUnits(filled_qty), requested=size===null ? null : shareUnits(number(size));
       if (done===0n && ['partially_filled','filled'].includes(status)) return invalid;
       if (done>0n && status==='rejected') return invalid;
       if (requested!==null && (done>requested || (done===requested)!==(status==='filled'))) return invalid;
     }
+    const average=value(/^(average fill price|average execution price)$/i);
+    const average_fill_price=average===null ? null : usd(number(average,true));
+    if (average_fill_price && (units(average_fill_price.amount)===0n || status==='rejected' ||
+        (filled_qty!==null && shareUnits(filled_qty)===0n))) return invalid;
+    if (status==='filled' && amount!==null && filled_qty!==null && average_fill_price) {
+      // Treat the share count as exact. Only the displayed average price
+      // and dollar total may round by half their last displayed unit.
+      const shares=shareUnits(filled_qty), price=average_fill_price.amount, total=number(amount,true);
+      const increment=(n,min)=>10n**BigInt(8-Math.max(min,n.split('.')[1]?.length ?? 0));
+      const gap=shares*units(price)-shareScale*units(total);
+      if (2n*(gap<0n ? -gap : gap)>shares*increment(price,0)+shareScale*increment(total,2)) return invalid;
+    }
+    const fills={...(filled_qty!==null && {filled_qty}),...(average_fill_price && {average_fill_price})};
     if (order.id) {
       if (!headings.some(v=>/^Order details$/i.test(v))) return false;
       if (orderId!==order.id || !status || !/^(market|limit) (buy|sell)$/.test(type) ||
           !ticker || !/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(ticker) || (size===null)===(amount===null)) return invalid;
       const [kind,direction]=type.split(' ');
-      const average=value(/^(average fill price|average execution price)$/i);
       const details={order_id:orderId,status,symbol:ticker,type:kind,side:direction,
         qty:size===null ? null : number(size),notional:amount===null ? null : number(amount,true),
         limit_price:price===null ? null : number(price,true),
-        filled_qty,
-        average_fill_price:average===null ? null : usd(number(average,true))};
-      if ((kind==='limit')!==(price!==null) || units(details.qty ?? details.notional)===0n) return invalid;
+        filled_qty,average_fill_price};
+      if ((kind==='limit')!==(price!==null) || (details.qty ? shareUnits(details.qty) : units(details.notional))===0n) return invalid;
       const active=['pending','submitted','accepted','partially_filled'].includes(status);
-      if (step==='cancelResult') return active ? false : {order_id:orderId,status};
+      if (step==='cancelResult') return active ? false : {order_id:orderId,status,...fills};
       if (step==='details' && !order.cancel) return {review:details};
       if (!active || final.length || find(root,'input,select,textarea,[contenteditable=true]').length) return invalid;
       return confirm(action(/^Cancel order$/i),details);
     }
     if (ticker!==symbol || type!==order.type+' '+side ||
-        (qty ? amount!==null || units(number(size))!==units(qty) : size!==null || units(number(amount,true))!==units(notional)) ||
+        (qty ? amount!==null || shareUnits(number(size))!==shareUnits(qty) : size!==null || units(number(amount,true))!==units(notional)) ||
         (limit ? units(number(price,true))!==units(limit_price) : price!==null)) return invalid;
     if (step==='receipt') {
       if (!orderId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(orderId) || !status || receiptTitles.length!==1) return invalid;
       const stated={executed:'filled',rejected:'rejected',pending:'pending'}[receiptTitles[0].slice(6).toLowerCase()];
       if (stated && status!==stated) return invalid;
-      return {order_id:orderId,status};
+      return {order_id:orderId,status,...fills};
     }
     if (!review || receipt || orderId!==null || final.length!==1 || !visible(final[0]) ||
         final[0].matches(':disabled,[aria-disabled=true]') || find(root,'input,textarea,select,[contenteditable=true]').length ||
@@ -334,13 +364,13 @@ function inspect({step,order,original,diagnose=false}) {
     const total=number(value(/^(estimated cost|estimated value|estimated proceeds)$/i),true);
     const fee=number(value(/^(commission|trading fee|fee|fees)$/i),true);
     if (units(total)===0n || (notional && units(total)!==units(notional))) return invalid;
-    const gross=limit ? (units(qty)*units(limit_price)+99999999n)/100000000n : units(total);
+    const gross=limit ? (shareUnits(qty)*units(limit_price)+shareScale-1n)/shareScale : units(total);
     if (limit && (side==='buy' ? units(total)>gross : units(total)<gross)) return invalid;
     if (side==='buy') {
       const cash=units(number(value(/^(cash available to trade|available cash)$/i),true));
       if (cash < gross+units(fee) || cash < units(total)+units(fee)) return invalid;
     } else if (!qty || units(fee)>=units(total) ||
-        units(number(value(/^(units available|shares available)$/i)))<units(qty)) return invalid;
+        shareUnits(number(value(/^(units available|shares available)$/i)))<shareUnits(qty)) return invalid;
     return confirm(final[0],{estimated_value:usd(total),fee:usd(fee)});
   } catch { return invalid; }
 }
@@ -357,6 +387,9 @@ export async function reviewTicket(page, order, previewOnly=false) {
       const el=handle.asElement();
       if (!el && step==='side' && await handle.evaluate(item=>item.inline===true)) return 'inline';
       if (!el && ['inlineSide','inlineMode'].includes(step) && await handle.evaluate(item=>item.ready===true)) return 'ready';
+      if (!el && previewOnly && step==='inlineSide' && await handle.evaluate(item=>item.missing==='sell')) {
+        throw new Blocked('trade_sell_unavailable');
+      }
       if (!el) throw new Blocked('order_unverified');
       if (fill) {
         if (step==='search') {
@@ -449,6 +482,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
       } catch { throw new Blocked('order_uncertain'); }
     }};
   } catch (error) {
+    if (previewOnly && error instanceof Blocked && error.message==='trade_sell_unavailable') throw error;
     if (previewOnly && stage==='estimate' && error.name==='TimeoutError') {
       // One read of the same ticket. Never retry a user action or return page text.
       const result=await page.evaluate(inspect,{step:'estimate',order,diagnose:true}).catch(()=>null);
@@ -457,8 +491,8 @@ export async function reviewTicket(page, order, previewOnly=false) {
       if (Object.hasOwn(reasons,result?.missing)) throw new Blocked(reasons[result.missing]);
     }
     const errors={search:'trade_search_unavailable',instrument:'trade_asset_unverified',
-      side:'trade_ticket_unavailable',inlineSide:'trade_ticket_unavailable',inlineChoice:'trade_ticket_unavailable',
-      inlineMode:'trade_ticket_unavailable',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
+      side:'trade_ticket_unavailable',inlineSide:'trade_side_unverified',inlineChoice:'trade_units_unverified',
+      inlineMode:'trade_units_unverified',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
     throw new Blocked(previewOnly && errors[stage] || 'order_unverified');
   }
 }

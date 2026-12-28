@@ -3,6 +3,8 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { orderPage } from './fixtures.js';
 import { reviewTicket } from '../src/ticket.js';
+import { tradeOperations } from '../src/execution.js';
+import { order as draft } from '../src/orders.js';
 
 const request = {account:'abcd0123456789ff',symbol:'XYZ',side:'buy',type:'limit',qty:'2',limit_price:'10.00'};
 let browser, page;
@@ -18,6 +20,59 @@ async function start(modify) {
   if (modify) await page.evaluate(modify);
 }
 const clicks = () => page.evaluate(() => window.placed || 0);
+
+test('supervised share precision is nine places, independently of drafts and dollar inputs',()=>{
+  const [preview,submit]=tradeOperations();
+  const instruction={symbol:'XYZ',side:'sell',type:'market',qty:'0.029123456'};
+  assert.equal(draft.safeParse(instruction).success,false);
+  assert.equal(preview.params.parse(instruction).qty,instruction.qty);
+  const fields={...instruction,account:request.account,client_order_id:'exact'};
+  assert.equal(submit.params.parse(fields).qty,instruction.qty);
+  for (const qty of ['0','0.000000000','0.0291234567','-0.001','1e-9']) {
+    assert.equal(submit.params.safeParse({...fields,qty}).success,false);
+  }
+  assert.equal(preview.params.safeParse({symbol:'XYZ',side:'buy',notional:'20.001'}).success,false);
+  const data={account:request.account,source:'sarwa_trade',client_order_id:'exact',replayed:true,
+    order_id:'venue-123',status:'filled',submitted:true};
+  const valid=extra=>submit.output.safeParse({schema_version:1,status:'ok',error:null,data:{...data,...extra}}).success;
+  assert.ok(valid({}));
+  assert.ok(valid({filled_qty:instruction.qty,average_fill_price:{amount:'685.10',currency:'USD'}}));
+  assert.equal(valid({filled_qty:'0.0291234567'}),false);
+});
+
+test('exact fill receipts keep only explicit broker fields and reject conflicting precision',async()=>{
+  for (const [qty,price,invalid] of [['0.029123456','686.73'],['0.029123456',null],[null,'686.73'],[null,null],
+    ['0.0291234567','686.73',true],['0.029123456','686.123456789',true],
+    ['0.291234560','686.73',true],['0.002912345','686.73',true]]) {
+    await start();
+    const ticket=await reviewTicket(page,{symbol:'XYZ',type:'market',side:'buy',notional:'20'});
+    await page.evaluate(([qty,price])=>{
+      document.querySelector('#place').addEventListener('click',()=>{
+        const root=document.querySelector('main');
+        root.querySelector('div:last-child span+span').textContent='Filled';
+        if (qty) root.insertAdjacentHTML('beforeend','<div><span>Filled quantity</span><span>'+qty+'</span></div>');
+        if (price) root.insertAdjacentHTML('beforeend','<div><span>Average fill price</span><span>$'+price+'</span></div>');
+      });
+    },[qty,price]);
+    if (invalid) await assert.rejects(ticket.submit(),{message:'order_uncertain'});
+    else assert.deepEqual(await ticket.submit(),{order_id:'venue-123',status:'filled',
+      ...(qty && {filled_qty:qty}),...(price && {average_fill_price:{amount:price,currency:'USD'}})});
+    assert.equal(await clicks(),1);
+  }
+});
+
+test('share sizes on either side of a one-nanoshare limit are compared exactly',async()=>{
+  await start();
+  const ticket=await reviewTicket(page,{...request,qty:'2.000000001'});
+  await page.evaluate(()=>{
+    document.querySelector('#place').addEventListener('click',()=>{
+      const root=document.querySelector('main');
+      root.querySelector('div:last-child span+span').textContent='Filled';
+      root.insertAdjacentHTML('beforeend','<div><span>Filled quantity</span><span>2.000000000</span></div>');
+    });
+  });
+  await assert.rejects(ticket.submit(),{message:'order_uncertain'});
+});
 
 test('the Orders tab cannot be a submit button masquerading as navigation',async()=>{
   await start(()=>{

@@ -273,6 +273,10 @@ Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account 
 
 OpenSarwa supports the on-page dollar ticket. Other share units require a matching ticket or clearly identified tabs and menus. A missing control or an unsupported layout stops the command.
 
+**Before relying on a sale**, check that Sarwa exposes a separate Sell selector and a share quantity field. If you see `trade_side_unverified`, OpenSarwa could not distinguish a selector from a button that might place an order. It stopped without pressing it. A working buy preview cannot establish that a sale will work.
+
+Supervised share quantities support up to nine decimal places when the website preserves them exactly. A verified broker receipt can include `filled_qty` and `average_fill_price` when Sarwa displays them. The quantity of a completed purchase can differ from the preview. Never use an estimate, an account balance change or a pre-existing holding to size a follow-up sale. Check the final order status and exact fill in Sarwa.
+
 ### Check pending orders
 
 Use the Trade ID from `opensarwa accounts list`.

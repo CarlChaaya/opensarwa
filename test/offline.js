@@ -271,6 +271,18 @@ async function fixture(context,options) {
               document.querySelector('input').oninput=e=>`)
             .replace('Estimated number of shares','Estimated value')
             .replace('String(Number(e.target.value)/100)',()=>"'$'+(Number(e.target.value)*100).toFixed(2)");
+          const plain='role="tab" id="sell" aria-selected="false"';
+          if (kind==='filled') views['/trade']=views['/trade']
+            .replace('<span>Quantity</span><span>0.2</span>','<span>Quantity</span><span>0.200001234</span>')
+            .replace('<span>Status</span><span>Pending</span>', '<span>Status</span><span>Filled</span></div><div><span>Filled quantity</span><span>0.200001234</span></div><div><span>Average fill price</span><span>$100.00</span>');
+          if (kind==='plain') views['/trade']=views['/trade'].replace(plain,'id="sell"');
+          if (kind==='absent') views['/trade']=views['/trade'].replace(plain,'id="sell" hidden');
+          if (kind==='disabled') views['/trade']=views['/trade'].replace(plain,plain+' disabled');
+          if (kind==='radio') views['/trade']=views['/trade'].replace(plain,'id="sell" role="radio" aria-checked="false"');
+          if (kind==='not-selected') views['/trade']=views['/trade'].replace(plain,'id="sell" role="tab" data-state="inactive"');
+          if (kind.endsWith('-pair')) views['/trade']=views['/trade'].replace(
+            '<button role="tab" aria-selected="true">Buy</button><button '+plain+'>Sell</button>',
+            '<div '+(kind==='labelled-pair'?'role="tablist"':'')+'><button role="tab" aria-selected="true">Buy</button><button role="tab" id="sell">Sell</button></div>');
         }
         if (process.env.TEST_INLINE) {
           const kind=process.env.TEST_INLINE;
@@ -279,8 +291,10 @@ async function fixture(context,options) {
           const confirmation='<h1>Review order</h1>'+terms+'<div><span>Estimated value</span><span>$20.00</span></div>'+
             '<div><span>Fee</span><span>$1.00</span></div><div><span>Available cash</span><span>$100.00</span></div>'+
             '<button id="final">Confirm order</button>';
-          const receipt='<h2>Order Submitted</h2>'+terms+'<div><span>Order ID</span><span>venue-inline</span></div>'+
+          let receipt='<h2>Order Submitted</h2>'+terms+'<div><span>Order ID</span><span>venue-inline</span></div>'+
             '<div><span>Order status</span><span>Pending</span></div>';
+          if (kind==='filled') receipt=receipt.replace('>Pending<','>Filled<')+
+            '<div><span>Filled quantity</span><span>0.200001234</span></div><div><span>Average fill price</span><span>$100.00</span></div>';
           const body=['confirm','changed'].includes(kind) ? confirmation : receipt;
           const screen=kind==='changed' ? body.replace('$1.00','$3.00') :
             kind==='lost' ? body.replace('venue-inline','') : kind==='wrong' ? body.replace('XYZ','OTHER') : body;

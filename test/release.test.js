@@ -47,6 +47,10 @@ test('offline package contains only distribution files and runs outside the sour
   const security=readFileSync(join(root,'SECURITY.md'),'utf8');
   assert.ok(security.includes('doctor --trade'));
   assert.ok(security.includes('order_uncertain'));
+  assert.ok(security.includes('filled_qty') && security.includes('average_fill_price'));
+  for (const phrase of ['nine decimal places','trade_side_unverified','filled_qty','average_fill_price']) {
+    assert.ok(readme.includes(phrase),phrase);
+  }
   assert.ok(readme.includes('opensarwa cash'));
   assert.ok(readme.includes('trade preview SYMBOL --side buy --notional'));
   assert.ok(readme.includes('sarwa_get_cash'));

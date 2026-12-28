@@ -365,6 +365,50 @@ test('an extra order review needs a separate approval and uncertain inline submi
   }
 });
 
+test('a synthetic round trip uses only the receipt quantity and separately confirms both legs',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const buy={account,side:'buy',symbol:'XYZ',notional:'20',client_order_id:'test-entry'};
+  const screen={TEST_TICKET:'inline',TEST_INLINE:'filled'};
+  const order=['trade','submit',...flags(buy)];
+  const entry=(await run(order,'SUBMIT XYZ',screen)).result.data;
+  assert.equal(entry.status,'filled');
+  assert.equal(entry.filled_qty,'0.200001234');
+  assert.equal(entry.average_fill_price.amount,'100.00');
+  const before=events();
+  assert.deepEqual((await run(order)).result.data,{...entry,replayed:true});
+  assert.equal(events(),before);
+  const sell={account,side:'sell',symbol:'XYZ',qty:entry.filled_qty};
+  const exit={TEST_TICKET:'inline',TEST_SHARES:'filled'};
+  const check=(await run(['trade','preview',...flags(sell)],'',exit)).result.data;
+  assert.equal(check.order.qty,entry.filled_qty);
+  assert.equal(check.submitted,false);
+  const close=['trade','submit',...flags({...sell,client_order_id:'test-exit'})];
+  assert.equal((await run(close,'',exit)).result.error.reason,'trade_declined');
+  const receipt=(await run(close,'SUBMIT XYZ',exit)).result.data;
+  assert.equal(receipt.status,'filled');
+  assert.equal(receipt.filled_qty,entry.filled_qty);
+  assert.notEqual(receipt.order_id,entry.order_id);
+  const after=events();
+  assert.deepEqual((await run(close)).result.data,{...receipt,replayed:true});
+  assert.equal(events(),after);
+});
+
+test('sell preview distinguishes a plain action, a missing selector and a verified side switch',async t=>{
+  const {run,setup,events}=fixture(t);
+  await setup();
+  const args=['trade','preview','XYZ','--side','sell','--qty','0.2'];
+  for (const [kind,reason] of [['plain','trade_side_unverified'],['absent','trade_sell_unavailable'],
+      ['radio',null],['not-selected',null],['labelled-pair',null],['unlabelled-pair','trade_side_unverified'],
+      ['disabled','trade_sell_unavailable']]) {
+    const prior=events().length;
+    const {result}=await run(args,'',{TEST_TICKET:'inline',TEST_SHARES:kind});
+    if (reason) assert.equal(result.error?.reason,reason,kind);
+    else assert.equal(result.data?.submitted,false,kind);
+    assert.equal(events().slice(prior).split('\n').filter(x=>x==='click').length,reason ? 1 : 2,kind);
+  }
+});
+
 test('inline share orders require the right side, explicit unit selectors and sufficient shares',async t=>{
   const {run,setup,events}=fixture(t);
   const account=await setup();
