@@ -12,7 +12,7 @@
 
 > How much do I have across Trade, Invest and Save? Show each balance, its currency and the valuation date if available.
 
-OpenSarwa runs on your computer and reads the English Sarwa dashboard. The published package can [prepare an order](#prepare-an-order) or [practice with simulated money](#paper-trading). The development build adds [supervised trading](#supervised-trading). This project is independent of Sarwa.
+OpenSarwa runs on your computer and reads the English Sarwa dashboard. The published package can [prepare an order](#prepare-an-order) or [practice with simulated money](#paper-trading). The release candidate adds [cash and supervised trading](#supervised-trading). This project is independent of Sarwa.
 
 ## Quick start
 
@@ -215,16 +215,32 @@ Nothing is prefilled. Check the account, symbol, side, size, price and fees in S
 
 ## Supervised trading
 
-> **Development build only · Real money.** The connector uses the visible English Sarwa Trade website. Live submission and cancellation have yet to be verified. Use only where your agreement permits automated order entry. Never place a real order just to test setup.
+> **Release candidate only · Real money.** Version 0.4.0-rc.1 uses the English Sarwa Trade website. Real order submission and cancellation have not been verified with the broker. Use these commands only for an intended trade and only where your agreement permits automated order entry. For testing, use [paper trading](#paper-trading).
 
-Once the development package is installed, run `opensarwa login` once. On a Mac you can use `opensarwa login --guided` for local prompts. Use your regular operating system account and leave the browser's credential protection enabled. Later commands reuse the saved session. The optional one-time `verify` check does not save a login.
+**Already installed?** Run `opensarwa --version`. If you received the candidate archive, open Terminal in its folder, verify the checksum and install it locally. The public quick start installs the earlier version.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+npm install --global --ignore-scripts ./opensarwa-0.4.0-rc.1.tgz
+```
+
+If you are already connected, keep your saved login. Otherwise run `opensarwa login` once. On a Mac you can use `opensarwa login --guided` for local prompts. Use your regular operating system account and leave the browser's credential protection enabled. Later commands reuse the saved session. The optional one-time `verify` check does not save a login.
 
 ```sh
 opensarwa cash
 opensarwa trade preview SYMBOL --side buy --notional 20
 ```
 
-Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It reads the estimate and fee. On the inline dollar ticket it stops before the **Buy** button. OpenSarwa never presses a potentially binding Buy button to discover what comes next. Submitting on this layout is unavailable until its confirmation flow is verified.
+Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It reads the estimate and fee without submitting. The price and share estimate may change before a fill.
+
+| What you want | What to expect |
+| --- | --- |
+| Buy an amount in USD | Use `--side buy --notional 20`. Check the fee and total cost. |
+| Buy or sell by share count | Use `--side buy --qty 2` or `--side sell --qty 2`. A sell requires a verified available share count. |
+| Limit the price | A separate review screen must show the symbol, side, shares and limit. OpenSarwa stops if the website lacks this flow. |
+| Check status | Use the order ID from Sarwa. An accepted or pending order may still change. |
+
+OpenSarwa supports the on-page dollar ticket. Other share units require a matching ticket or clearly identified tabs and menus. A missing control or an unsupported layout stops the command.
 
 **How much can I use for stocks or ETFs?** Look for **Equity buying power** under Trade. Buying power, held funds and withdrawable cash overlap with your cash balance. Managed Invest cash stays within that portfolio.
 
@@ -241,7 +257,15 @@ Start with a **preview**. Replace the placeholders with your own values. A backg
 opensarwa trade preview --account ACCOUNT_ID --symbol SYMBOL --side buy --type limit --qty SHARES --limit-price PRICE
 ```
 
-For an intended order, replace `trade preview` with `trade submit` and add `--client-order-id UNIQUE_ID`. Use a new ID for each distinct instruction. Keep the ID for retries. Check the exact terms, estimate and fee in the private terminal. Press Return to stop. Typing the requested phrase authorizes OpenSarwa to send the order itself. Approval expires after 60 seconds.
+**Only when you intend to trade**, supply your account ID and a unique reference for this one order. Replace all placeholders. This example requests a real USD market buy.
+
+```sh
+opensarwa trade submit SYMBOL --side buy --notional 20 --account ACCOUNT_ID --client-order-id UNIQUE_ID
+```
+
+Check every value in your private terminal. Press Return to stop. Entering the displayed phrase authorizes an immediate order. Approval expires after 60 seconds. If Sarwa displays another review page, OpenSarwa compares the terms and fee and requires a **second confirmation**. If the first action might already have sent an order, check Orders in Sarwa before doing anything else.
+
+Keep the same client order ID for the same instruction. The duplicate check applies on this computer only. Reusing the ID with different terms is blocked.
 
 - Buy or sell a stock or ETF by share quantity. For a market order, use `--type market` and omit the limit price. Market buys also accept `--notional` in USD instead of `--qty`. Market prices can change.
 - A receipt reports the observed order status. A pending order can still fill. A replay returns the original receipt. Check the current status using Sarwa’s order ID, which differs from the local client order ID.
@@ -255,6 +279,8 @@ opensarwa trade cancel --account ACCOUNT_ID --id SARWA_ORDER_ID
 Cancellation requires its own confirmation. A pending cancellation can still fill. Verify the final status in [Sarwa Orders](https://help.sarwa.co/hc/en-us/articles/4410508346385-How-do-I-cancel-a-pending-order). Unknown views or missing fields stop the operation. OpenSarwa never falls back to a market order or automatically cancels and replaces an order.
 
 **Agents on macOS** can use `opensarwa config codex --trade` or the equivalent for Claude, Cursor or VS Code. This creates settings for the separate `mcp --trade` server. It requests local approval in a Mac dialog for every submission and cancellation. Swift command line tools are required. The default, balances, read and paper servers have no real order submission tools.
+
+The trading server and SDK also support fresh account, cash, holdings and activity reads. They skip the answer cache.
 
 **Node.js** callers can use `createTradingClient()` with `previewOrder`, `submitOrder`, `getOrder` and `cancelOrder`. Writes require a private interactive terminal. Inspect arguments with `opensarwa trade submit --schema`. The browser uses ordinary dashboard controls and has no broker API credentials. See [security and storage](SECURITY.md).
 
@@ -363,7 +389,7 @@ try {
 
 Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs persist within an approval and rotate on reauthorization. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
 
-The position reconciliation flag compares cash plus displayed holdings with the balance, allowing for displayed precision. On disagreement, the reader rechecks Home once. A remaining difference shows as `mismatch` or `balance_changed`. The positions result includes `balance_difference`, the displayed balance minus cash and visible holdings. A positive difference means those components fall short. A negative one means they exceed the balance. Never add the difference to cash or infer missing assets. Null indicates insufficient evidence. Check field coverage before using a value.
+The position reconciliation flag compares cash plus displayed holdings with the balance, allowing for displayed precision. For candidate builds, `balance_source` identifies where the balance came from. A unique Trade total shown with the holdings takes precedence for that comparison. The earlier Home figure remains in `home_balance`. If no such Trade total is available and the figures differ, the reader rechecks Home once. If the balance moved, it can refresh the whole Trade panel once while time remains. A remaining difference shows as `mismatch` or `balance_changed`. The positions result includes `balance_difference`, the displayed balance minus cash and visible holdings. A positive difference means those components fall short. A negative one means they exceed the balance. Never add the difference to cash or infer missing assets. Null indicates insufficient evidence. Check field coverage before using a value.
 
 Activity dates are inclusive as displayed, with no assumed timezone. Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD` and `--limit` from 1 to 100 per account (default 50). Coverage reports observed, accepted, ambiguous and unsupported rows before filtering. An empty array means no recognized rows matched the filter. Never automatically deduplicate identical trades.
 
@@ -391,7 +417,7 @@ npm test --offline
 npm pack --ignore-scripts --offline
 ```
 
-The last command creates `opensarwa-0.4.0-dev.8.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-rc.1.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

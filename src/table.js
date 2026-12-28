@@ -28,7 +28,10 @@ export function table(data) {
   if (data.source==='sarwa_trade') {
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
       '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
-      (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares+'\nPrice  '+display(data.price)+'\nBuying power  '+display(data.buying_power) : '');
+      (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares : '')+
+      (data.price ? '\nPrice  '+display(data.price) : '')+
+      (data.buying_power ? '\nBuying power  '+display(data.buying_power) : '')+
+      (data.available_shares ? '\nShares available  '+data.available_shares : '');
     return 'Sarwa Trade · '+(data.replayed ? 'Saved receipt · Check current status in Orders' : 'Order status')+'\n'+details(data);
   }
   if (data.status === 'draft') {

@@ -4,6 +4,7 @@ const address = 'https://www.sarwa.co/trade/transactions';
 
 // Keep unrecognized text, links and identifiers inside the page.
 function activity(expected) {
+  if (document.readyState==='loading' || !document.body) return false;
   if (location.href !== expected) return false;
   const visible = el => !el.closest('[hidden],[aria-hidden="true"]') &&
     el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getClientRects().length;

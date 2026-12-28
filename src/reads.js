@@ -57,6 +57,8 @@ export const positions = operation({
     retrieved_at:z.iso.datetime(),
     accounts:z.array(z.strictObject({
       ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
+      balance_source:z.enum(['home','trade','dashboard']),
+      home_balance:money.nullable().describe('Earlier Home balance when the Trade screen provides its own total.'),
       positions_reconciled:z.boolean().nullable(),
       balance_difference:money.nullable().describe('Displayed balance minus cash and visible holdings. A discrepancy is not a cash adjustment.'),
       reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
@@ -70,6 +72,8 @@ export const positions = operation({
       const reconciliation = positionCheck(a,matched);
       return {
         id:a.alias, source:origin(a,result), valuation_time:a.valuation_time, cash:a.cash, balance:a.balance,
+        balance_source:a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
+        home_balance:a.homeBalance ?? null,
         positions:a.positions, positions_reconciled:matched, reconciliation, balance_difference:difference,
         coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
       };

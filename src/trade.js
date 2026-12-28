@@ -4,7 +4,8 @@ import { Blocked, reconcilePositions } from './values.js';
 const address = 'https://www.sarwa.co/trade';
 
 // Run inside the page. Return only recognized amounts and symbols.
-function holdings({expected, cashOnly,control}) {
+function holdings({expected, cashOnly,control,includeBalance}) {
+  if (document.readyState==='loading' || !document.body) return false;
   if (location.href !== expected) return false;
   const visible = el => !el.closest('[hidden],[aria-hidden="true"]') &&
     el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getClientRects().length;
@@ -99,7 +100,25 @@ function holdings({expected, cashOnly,control}) {
     if ((!direct && !reverse) || (direct && reverse && a !== b)) return unknown;
     positions.push({ symbol, quantity, market_value: usd(direct ? b : a), current_price: usd(direct ? a : b) });
   }
-  return { cash, positions };
+  // Read a current total only from an unambiguous label/value pair above
+  // this holdings panel. Do not inspect charts or use a computed total.
+  const result={cash,positions};
+  if (includeBalance && scoped.length===1) {
+    const labels=[...document.querySelectorAll('div,span,p,h1,h2,h3,dt')].filter(el=>
+      !el.children.length && visible(el) && !el.closest('button,[role=button],a,svg,form,table,[role=tooltip]') &&
+      !el.contains(root) && (el.compareDocumentPosition(root)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+      /^(?:(?:total )?(?:account|portfolio) value|account balance|total equity|sarwa trade balance):?$/i.test(el.innerText.trim()));
+    if (labels.length===1) {
+      const value=labels[0].nextElementSibling;
+      if (value && visible(value) && !value.matches('button,[role=button],a,svg') &&
+          !value.querySelector('input,button,a,svg,[role=button],[hidden],[aria-hidden=true]')) {
+        const match=/^(?:\$\s*([\d,.]+)(?:\s*USD)?|([\d,.]+)\s*USD)$/.exec(value.innerText.trim());
+        const amount=match && decimal(match[1] ?? match[2]);
+        if (amount) result.tradeBalance=usd(amount);
+      }
+    }
+  }
+  return result;
 }
 
 function checkAddress(page) {
@@ -111,16 +130,18 @@ export async function readTrade(page, timeout = 12_000, cashOnly = false, balanc
   checkAddress(page);
   let handle;
   try {
-    handle = await page.waitForFunction(holdings, {expected:address,cashOnly}, { timeout, polling: 250 });
+    const args={expected:address,cashOnly,includeBalance:!!balance};
+    const matches=view=>reconcilePositions({...view,balance:view.tradeBalance ?? balance},true)===true;
+    handle = await page.waitForFunction(holdings, args, { timeout, polling: 250 });
     let result = await handle.jsonValue();
     // Cash and rows can render separately. Use one complete observation,
     // never a mixture of values from different renders.
-    if (balance && !cashOnly && !result.error && reconcilePositions({...result,balance},true) !== true) {
+    if (balance && !cashOnly && !result.error && !matches(result)) {
       for (let attempt = 0; attempt < 4; attempt++) {
         await delay(250);
         checkAddress(page);
-        result = await page.evaluate(holdings,{expected:address,cashOnly});
-        if (result.error || (result && reconcilePositions({...result,balance},true) === true)) break;
+        result = await page.evaluate(holdings,args);
+        if (result.error || (result && matches(result))) break;
       }
       if (!result) return {cash:null,positions:null};
     }

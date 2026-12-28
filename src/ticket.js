@@ -4,6 +4,7 @@ import { Blocked } from './values.js';
 // fingerprint in the browser. Return only normalized order fields to Node.
 function inspect({step,order,original,diagnose=false}) {
   const invalid = {error:true};
+  if (document.readyState==='loading' || !document.body) return false;
   const visible = el => el && !el.closest('[hidden],[aria-hidden=true],[inert]') &&
     el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && el.getClientRects().length > 0;
   const find = (root,css) => [...root.querySelectorAll(css)].filter(visible);
@@ -37,6 +38,14 @@ function inspect({step,order,original,diagnose=false}) {
   const ticketHeading = headings.some(v=>[ticket,ticket+' '+mode].includes(v));
   const review = headings.some(v=>/^review (?:your )?order$/i.test(v));
   const receipt = headings.some(v=>/^order (placed|submitted|received|executed|pending|rejected)$/i.test(v));
+  const units = (n,places=8) => {
+    const [whole,part='']=n.split('.');
+    return BigInt(whole+part.padEnd(places,'0'));
+  };
+  if (step==='inlineResult') {
+    if (receipt && (review || final.length)) return invalid;
+    step=receipt ? 'receipt' : 'review';
+  }
   if (step==='receipt' && !receipt) return false;
   if (step==='review' && (!review || !final.length)) return false;
   if (!['review','commit','receipt','details','cancel','cancelResult'].includes(step)) {
@@ -60,29 +69,54 @@ function inspect({step,order,original,diagnose=false}) {
       }
       return row;
     }
-    // The web asset page can open with a dollar ticket already selected.
-    // "Buy SYMBOL" may be binding. No action on that button is supported.
+    // Treat the inline action as potentially binding even when the site
+    // might present a further review. Preview only touches selectors/size.
     if (location.pathname.startsWith('/trade/asset/')) {
-      if (location.pathname!=='/trade/asset/'+symbol || !headings.includes(symbol)) return false;
-      const modeButton=action(/^Buy In Dollars$/i);
+      if (location.pathname!=='/trade/asset/'+symbol || location.search || location.hash) return invalid;
+      if (limit || (side==='sell' && !qty)) return invalid;
+      const expectedMode=verb+' '+mode;
+      if (step==='inlineChoice') {
+        return match(find(document,'[role=option],[role=menuitem]').filter(el=>
+          !el.closest('a,form') && named(el,new RegExp('^'+expectedMode+'$','i'))));
+      }
+      if (!headings.includes(symbol)) return false;
+      const modeButton=action(/^(Buy|Sell) In (Dollars|Shares)$/i);
       if (!modeButton) return false;
-      if (modeButton.error || side!=='buy' || limit || !notional) return invalid;
+      if (modeButton.error || modeButton.closest('a,form')) return invalid;
       const fields=find(root,'input').filter(el=>el.placeholder==='0' && ['text','tel','number'].includes(el.type));
       if (fields.length!==1) return fields.length ? invalid : false;
-      if (step==='side') return {inline:true};
-      if (step==='dollars') return fields[0];
-      if (step!=='estimate' || fields[0].value!==notional) return invalid;
+      const current=text(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
+      if (['side','inlineSide','inlineMode'].includes(step)) {
+        if (fields[0].value && !/^0(?:\.0+)?$/.test(fields[0].value)) return invalid;
+        if (step==='side') return {inline:true};
+        // Only unselected tabs and menu selectors may change the ticket.
+        // An ordinary Buy/Sell button could itself be an order action.
+        if (step==='inlineSide') {
+          if (correctSide) return {ready:true};
+          const tabs=find(root,'[role=tab][aria-selected=false],button[aria-pressed=false],[role=button][aria-pressed=false]');
+          return match(tabs.filter(el=>!el.closest('form,a') && named(el,new RegExp('^'+verb+'$','i')))) || invalid;
+        }
+        if (!correctSide) return false;
+        if (current===expectedMode.toLowerCase()) return {ready:true};
+        return modeButton.matches('[aria-haspopup=menu],[aria-haspopup=listbox]') ? modeButton : invalid;
+      }
+      if (current!==expectedMode.toLowerCase()) return step==='inlineSize' ? false : invalid;
+      if (step==='inlineSize') return fields[0];
+      if (!['estimate','inlineReview','inlineCommit'].includes(step) || fields[0].value!==(qty ?? notional)) return invalid;
       const missing=field=>diagnose ? {missing:field} : false;
-      const buy=buttons.filter(el=>{
+      const submit=buttons.filter(el=>{
         const label=text(el),accessible=el.ariaLabel?.trim();
         return (label || accessible)===ticket && (!accessible || accessible===ticket);
       });
-      if (buy.length!==1 || buy[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
+      if (submit.length!==1 || submit[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
       // Keep quote labels inside the ticket. Portfolio information elsewhere
       // on the asset page can also contain the word "Fee".
       let panel=fields[0].parentElement;
-      while (panel && !(panel.contains(modeButton) && panel.contains(buy[0]))) panel=panel.parentElement;
-      if (!panel || !root.contains(panel)) return invalid;
+      while (panel && !(panel.contains(modeButton) && panel.contains(submit[0]))) panel=panel.parentElement;
+      if (!panel || !root.contains(panel) ||
+          submit[0].form || submit[0].closest('a,form') || fields[0].disabled || fields[0].readOnly ||
+          find(panel,'input,select,textarea,[contenteditable=true]').length!==1 ||
+          find(root,'[aria-label*="switch account" i],[aria-label*="select account" i]').length) return invalid;
       const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
       const tokens=[];
       while (walker.nextNode()) {
@@ -92,23 +126,40 @@ function inspect({step,order,original,diagnose=false}) {
         if (value) tokens.push(value);
       }
       const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
+      if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i.test(labels)) return invalid;
       function amount(label,usd=true) {
         const key=' '+label.toLowerCase()+' ';
         const i=labels.indexOf(key);
         if (i<0 || i!==labels.lastIndexOf(key)) return null;
         const s=labels.slice(i+key.length).split(' ',1)[0];
         const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,10})?)$/).exec(s);
-        if (!m) return null;
+        if (!m || s.length>28) return null;
         const n=m[1].replaceAll(',','');
         return usd ? {amount:n,currency:'USD'} : n;
       }
-      const price=amount(symbol+' price'),estimated_shares=amount('Estimated number of shares',false);
-      const fee=amount('Fee'),buying_power=amount('Buying Power');
+      const price=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
+      const estimated_value=notional ? {amount:notional,currency:'USD'} : amount('Estimated value');
+      const fee=amount('Fee'),buying_power=amount('Buying Power'),available_shares=amount('Shares available',false);
       if (!price || !/[1-9]/.test(price.amount)) return missing('price');
-      if (!estimated_shares || !/[1-9]/.test(estimated_shares)) return missing('shares');
+      if (!shares || !/[1-9]/.test(shares) || !estimated_value || !/[1-9]/.test(estimated_value.amount)) return missing('shares');
       if (!fee) return missing('fee');
-      if (!buying_power) return missing('buying_power');
-      return {review:{price,estimated_shares,fee,buying_power,estimated_value:{amount:notional,currency:'USD'}}};
+      if (side==='buy' && !buying_power) return missing('buying_power');
+      if (side==='sell' && !available_shares) return missing('shares');
+      const quote={price,fee,estimated_value,...(notional && {estimated_shares:shares}),
+        ...(side==='buy' ? {buying_power} : {available_shares})};
+      if (step==='estimate') return {review:quote};
+      // A quote is only executable when buying power covers the fee too.
+      // Check the displayed fractional estimate at its quoted precision.
+      const gross=units(estimated_value.amount),cost=gross+units(fee.amount);
+      const priceUnits=units(price.amount);
+      const gap=priceUnits*units(shares,10)-gross*10n**10n;
+      const places=Math.max(5,shares.split('.')[1]?.length ?? 0);
+      const tolerance=(qty ? 0n : priceUnits*10n**BigInt(10-places))+10n**16n;
+      if ((gap<0n ? -gap : gap)>tolerance ||
+          ![estimated_value,fee].every(v=>/^\d+(?:\.\d{1,2})?$/.test(v.amount))) return invalid;
+      if (side==='buy' ? cost>units(buying_power.amount) :
+          (units(qty,10)>units(available_shares,10) || units(fee.amount)>=gross)) return invalid;
+      return confirm(submit[0],quote,panel,fields[0]);
     }
     if (step==='side') {
       if (!headings.includes(symbol) || find(root,'form').length ||
@@ -141,19 +192,16 @@ function inspect({step,order,original,diagnose=false}) {
     if (!n || !/^(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,8})?$/.test(n) || n.length>24) throw Error();
     return n.replaceAll(',','');
   };
-  const units = n => {
-    const [whole,part='']=n.split('.');
-    return BigInt(whole+part.padEnd(8,'0'));
-  };
   const usd=amount=>({amount,currency:'USD'});
-  function confirm(button,review) {
+  function confirm(button,review,box=root,input=null) {
     if (!button || !visible(button) || button.matches(':disabled,[aria-disabled=true]')) return invalid;
-    const fingerprint=text(root);
-    if (!original) return {button,root,fingerprint,url:location.href,review};
+    const fingerprint=text(box);
+    if (!original) return {button,root,box,input,fingerprint,url:location.href,review};
     // Revalidate and click the original node in ONE browser task. Never
     // re-resolve a changed button, retry a click or press Enter.
     if (original.button!==button || original.root!==root || original.url!==location.href ||
-        original.fingerprint!==fingerprint) return invalid;
+        original.box!==box || original.input!==input || original.fingerprint!==fingerprint ||
+        JSON.stringify(review)!==JSON.stringify(original.review)) return invalid;
     const rect=button.getBoundingClientRect();
     if (!button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
     try { button.click(); } catch { return {uncertain:true}; }
@@ -233,7 +281,8 @@ export async function reviewTicket(page, order, previewOnly=false) {
     const handle=await wait(step);
     try {
       const el=handle.asElement();
-      if (!el && step==='side' && previewOnly && await handle.evaluate(item=>item.inline===true)) return 'inline';
+      if (!el && step==='side' && await handle.evaluate(item=>item.inline===true)) return 'inline';
+      if (!el && ['inlineSide','inlineMode'].includes(step) && await handle.evaluate(item=>item.ready===true)) return 'ready';
       if (!el) throw new Blocked('order_unverified');
       if (fill) {
         if (step==='search') {
@@ -254,6 +303,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
     } finally { await handle.dispose(); }
   }
   try {
+    let inline=false;
     if (order.id) {
       await act('orders');
       await act('select');
@@ -261,34 +311,51 @@ export async function reviewTicket(page, order, previewOnly=false) {
       await act('search',order.symbol);
       await act('instrument');
       if (await act('side')==='inline') {
-        await act('dollars',order.notional);
-        const estimate=await wait('estimate');
-        try {
-          const review=await estimate.evaluate(item=>item.review);
-          if (!review) throw new Blocked('order_unverified');
-          return {review};
-        } finally {await estimate.dispose();}
+        inline=true;
+        await act('inlineSide');
+        if (await act('inlineMode')!=='ready') await act('inlineChoice');
+        await act('inlineSize',order.qty ?? order.notional);
+      } else {
+        await act('mode');
+        await act('size',order.qty ?? order.notional);
+        if (order.type==='limit') await act('price',order.limit_price);
+        await act('next');
       }
-      await act('mode');
-      await act('size',order.qty ?? order.notional);
-      if (order.type==='limit') await act('price',order.limit_price);
-      await act('next');
     }
-    const original=await wait(order.id ? 'details' : 'review');
+    const original=await wait(inline ? (previewOnly ? 'estimate' : 'inlineReview') : order.id ? 'details' : 'review');
     const review=await original.evaluate(item=>item.review);
     if (!review) throw new Blocked('order_unverified');
-    if (previewOnly || (order.id && !order.cancel)) return {review};
+    if (previewOnly || (order.id && !order.cancel)) {
+      await original.dispose();
+      return {review};
+    }
     let used=false;
-    return {review,async submit() {
+    return {review,async submit(approveReview) {
       if (used) throw new Blocked('order_changed');
       used=true;
-      const result=await page.evaluate(inspect,{step:order.cancel ? 'cancel' : 'commit',order,original});
+      const result=await page.evaluate(inspect,{step:inline ? 'inlineCommit' : order.cancel ? 'cancel' : 'commit',order,original});
       if (result?.uncertain) throw new Blocked('order_uncertain');
       if (!result?.clicked) throw new Blocked('order_changed');
-      const handle=await wait(order.cancel ? 'cancelResult' : 'receipt');
-      const receipt=await handle.jsonValue();
-      if (!receipt.order_id) throw new Blocked('order_uncertain');
-      return receipt;
+      // After a potentially binding action, never clear the reservation
+      // on a timeout, even if the next page looks like another review.
+      try {
+        let handle=await wait(inline ? 'inlineResult' : order.cancel ? 'cancelResult' : 'receipt');
+        if (inline) {
+          const next=await handle.evaluate(item=>item.review);
+          if (next) {
+            const cents=s=>BigInt(s.split('.')[0]+(s.split('.')[1] ?? '').padEnd(8,'0'));
+            if (!approveReview || cents(next.fee.amount)!==cents(review.fee.amount) ||
+                cents(next.estimated_value.amount)!==cents(review.estimated_value.amount)) throw Error();
+            await approveReview(next);
+            const committed=await page.evaluate(inspect,{step:'commit',order,original:handle});
+            if (!committed?.clicked) throw Error();
+            handle=await wait('receipt');
+          }
+        }
+        const receipt=await handle.jsonValue();
+        if (!receipt.order_id) throw Error();
+        return receipt;
+      } catch { throw new Blocked('order_uncertain'); }
     }};
   } catch (error) {
     if (previewOnly && stage==='estimate' && error.name==='TimeoutError') {
@@ -299,7 +366,8 @@ export async function reviewTicket(page, order, previewOnly=false) {
       if (Object.hasOwn(reasons,result?.missing)) throw new Blocked(reasons[result.missing]);
     }
     const errors={search:'trade_search_unavailable',instrument:'trade_asset_unverified',
-      side:'trade_ticket_unavailable',dollars:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
+      side:'trade_ticket_unavailable',inlineSide:'trade_ticket_unavailable',inlineChoice:'trade_ticket_unavailable',
+      inlineMode:'trade_ticket_unavailable',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
     throw new Blocked(previewOnly && errors[stage] || 'order_unverified');
   }
 }

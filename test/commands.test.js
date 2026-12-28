@@ -815,3 +815,52 @@ test('a pending deferred script cannot stall an already rendered and verified Ho
     assert.equal((await command(['accounts','list'],{...extra,TEST_STATUS:'401'})).error.reason,'sign_in_required');
   } finally {await command(['disconnect']);}
 });
+
+test('Trade compares a labeled total from the same render and never selects a convenient matching number', async()=>{
+  const fixture={TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  try {
+    for (const [scenario,source,total,matched] of [
+      ['paired','trade','52.00',true],['conflict','trade','49.00',false],['ambiguous','home','51.00',false]
+    ]) {
+      const log=join(home,'visits-'+scenario);
+      const result=await command(['positions','list'],{...fixture,TEST_TIMING:scenario,TEST_LOG:log});
+      const [a]=result.data.accounts;
+      assert.equal(a.balance_source,source);
+      assert.equal(a.balance.amount,total);
+      assert.equal(a.positions_reconciled,matched);
+      if (source==='trade') {
+        assert.equal(a.home_balance.amount,'51.00');
+        assert.equal(readFileSync(log,'utf8'),'/home\n/trade\n');
+      }
+    }
+  } finally {await command(['disconnect']);}
+});
+
+test('a moving balance gets one new complete holdings observation without hiding persistent differences',async()=>{
+  const fixture={TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  try {
+    for (const timing of ['moving','moving-again']) {
+      const log=join(home,'visits-'+timing);
+      const result=await command(['positions','list'],{...fixture,TEST_TIMING:timing,TEST_LOG:log});
+      const [a]=result.data.accounts;
+      assert.equal(a.reconciliation,timing==='moving'?'matched_after_refresh':'balance_changed');
+      assert.equal(a.cash.amount,timing==='moving'?'3.00':'2.00');
+      assert.equal(a.balance.amount,'53.00');
+      assert.equal(a.positions_reconciled,timing==='moving');
+      assert.equal(readFileSync(log,'utf8'),'/home\n/trade\n/home\n/trade\n');
+    }
+  } finally {await command(['disconnect']);}
+});
+
+test('deferred scripts in Trade and transactions do not stall verified rendered rows',async()=>{
+  const fixture={TEST_PAGE:'cards',TEST_DEFER:'all'};
+  await command(['login'],fixture);
+  try {
+    const result=await command(['verify','--saved'],fixture);
+    assert.equal(result.status,'checked');
+    assert.equal(result.checks[0].positions,'matched');
+    assert.equal(result.checks[0].activity,'visible');
+  } finally {await command(['disconnect']);}
+});

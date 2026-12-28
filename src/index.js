@@ -1,6 +1,7 @@
 import { accounts } from './accounts.js';
 import { cash, details, positions, activities } from './reads.js';
 import { createReader } from './reader.js';
+import { createTradingClient as orderMethods } from './execution.js';
 
 function methods(reader) {
   return {
@@ -23,4 +24,7 @@ export function createClient() {
 export { demo } from './accounts.js';
 export { createPaperClient } from './paper.js';
 export { prepareOrder } from './orders.js';
-export { createTradingClient } from './execution.js';
+// Trading clients always make fresh reads, including immediately after a write.
+export function createTradingClient() {
+  return {...methods(),...orderMethods()};
+}

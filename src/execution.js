@@ -35,10 +35,24 @@ function summary(o,r) {
     'An order may still fill before Sarwa confirms the cancellation.'
   ];
   const size=o.qty ? o.qty+' shares' : o.notional+' USD';
+  const quoted=[];
+  if (r.price) {
+    const cents=s=>{
+      const [whole,part='']=s.split('.');
+      return BigInt(whole+part.padEnd(2,'0'));
+    };
+    const buying=o.side==='buy';
+    const total=cents(r.estimated_value.amount)+(buying ? 1n : -1n)*cents(r.fee.amount);
+    quoted.push('Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
+      (buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
+        (total/100n)+'.'+String(total%100n).padStart(2,'0')+' USD',
+      'The '+(buying ? 'Buy' : 'Sell')+' button may place this order immediately.');
+  }
   return [
     'REAL MONEY · Sarwa Trade · Account '+o.account,
     o.side.toUpperCase()+' '+o.symbol+' · '+size+' · '+(o.limit_price ? 'Limit '+o.limit_price+' USD per share' : 'Market price can change'),
     'Estimated value '+r.estimated_value.amount+' USD · Fee '+r.fee.amount+' USD',
+    ...quoted,
     'Client order ID '+o.client_order_id,
     'Confirm only if this is your intended order and your agreement allows automated order entry.'
   ];
@@ -94,7 +108,14 @@ async function submit(args,guided) {
         if (exists(file)) throw new Blocked('order_conflict');
         writeFileSync(file,JSON.stringify({fingerprint,receipt:null}),{...privateFile,flush:true});
         dispatched=true;
-        const result=receipt.parse(await ticket.submit().catch(error=>{
+        const result=receipt.parse(await ticket.submit(async review=>{
+          validate();
+          await confirm(guided,'trade-submit',[
+            'Sarwa is asking for an additional confirmation of this order.',
+            ...summary(args,review)
+          ],'CONFIRM '+args.symbol);
+          validate();
+        }).catch(error=>{
           // Only this explicit pre-click refusal proves nothing was sent.
           // A browser failure, transport error or missing receipt keeps the reservation.
           if (error instanceof Blocked && error.message==='order_changed') {
@@ -119,7 +140,7 @@ export function tradeOperations(guided=false) {
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
     description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. The single Trade account is selected automatically. Never submits.',
     data:z.strictObject({source,order:params,estimated_value:money,fee:money,estimated_shares:decimal.optional(),
-      buying_power:money.optional(),price:money.optional(),submitted:z.literal(false)}),
+      buying_power:money.optional(),available_shares:decimal.optional(),price:money.optional(),submitted:z.literal(false)}),
     execute:args=>withTradeSession(args.account,open=>open(async (page,validate,account)=>{
       const {review}=await reviewTicket(page,args,true);
       validate();

@@ -16,9 +16,10 @@ if (process.env.TEST_TICKET) {
   childProcess.spawn = (file,args,opts) => {
     if (file !== '/usr/bin/swift') return spawn(file,args,opts);
     assert.ok(['trade-submit','trade-cancel'].includes(args[1]));
-    if (process.env.TEST_TICKET==='accepted') {
+    if (process.env.TEST_TICKET==='accepted' || process.env.TEST_INLINE_MCP) {
       // The test-only child checks the exact confirmation shown to the operator.
-      const review=args[1]==='trade-submit' ? ['BUY XYZ','2 shares','10.00 USD','1.00 USD','mcp-1'] :
+      const review=process.env.TEST_INLINE_MCP ? ['BUY XYZ','20 USD','0.2 shares','1.00 USD','21.00 USD','agent-inline'] :
+        args[1]==='trade-submit' ? ['BUY XYZ','2 shares','10.00 USD','1.00 USD','mcp-1'] :
         ['CANCEL REAL ORDER','venue-123','BUY XYZ','Filled shares 0.5'];
       return spawn(process.execPath,['-e',`
         const text=require('node:fs').readFileSync(0,'utf8');
@@ -108,6 +109,20 @@ async function fixture(context,options) {
     };
   }
   const review = process.argv[2] === 'review';
+  if (process.env.TEST_INLINE_EDIT && options.headless) {
+    const [page]=context.pages();
+    const evaluate=page.evaluate.bind(page);
+    page.evaluate=async (fn,args)=>{
+      if (args?.step==='inlineCommit') await evaluate(edit=>{
+        const input=document.querySelector('input'),button=document.querySelector('#buy');
+        if (edit==='size') input.value='200';
+        if (edit==='price') document.querySelector('#estimate').textContent='0.19';
+        if (edit==='replace') button.replaceWith(button.cloneNode(true));
+        if (edit==='challenge') button.insertAdjacentHTML('beforebegin','<input type="password">');
+      },process.env.TEST_INLINE_EDIT);
+      return evaluate(fn,args);
+    };
+  }
   if (review) {
     context.pages()[0].on('domcontentloaded', () => {
       const [page] = context.pages();
@@ -208,6 +223,56 @@ async function fixture(context,options) {
             .replace('Buying Power','Buying power')
             .replace('<span>XYZ price</span>','<span>XYZ Price</span>');
         }
+        if (process.env.TEST_SHARES) {
+          const kind=process.env.TEST_SHARES;
+          const available=kind==='short'?'0.1':'5';
+          views['/trade']=views['/trade'].replace('<button>Buy</button><button>Sell</button>',
+            '<button role="tab" aria-selected="true">Buy</button><button role="tab" id="sell" aria-selected="false">Sell</button>')
+            .replace('<button>Buy In Dollars</button>','<button aria-haspopup="menu" id="mode">Buy In Dollars</button>')
+            .replace("document.querySelector('input').oninput=e=>",`
+              const el=id=>document.getElementById(id);
+              const switchSide=()=>{
+                el('mode').textContent="Sell In Shares";
+                el('buy').textContent="Sell XYZ";
+                el('sell').setAttribute("aria-selected","true");
+                document.querySelector('[role=tab]').setAttribute("aria-selected","false");
+                el('buy').previousElementSibling.innerHTML="<span>Shares available</span><span>${available}</span>";
+              };
+              el('sell').onclick=switchSide;
+              el('mode').onclick=()=>{
+                el('mode').insertAdjacentHTML('afterend','<button role="menuitem" id="shares">Buy In Shares</button>');
+                el('shares').onclick=()=>{el('shares').remove();el('mode').textContent="Buy In Shares"};
+              };
+              el('buy').onclick=()=>{
+                const side=el('buy').textContent.split(' ')[0].toLowerCase();
+                document.querySelector('main').innerHTML='<h2>Order submitted</h2><div><span>Symbol</span><span>XYZ</span></div>'+
+                  '<div><span>Order type</span><span>Market '+side+'</span></div><div><span>Quantity</span><span>0.2</span></div>'+
+                  '<div><span>Order ID</span><span>shares-1</span></div><div><span>Status</span><span>Pending</span></div>';
+              };
+              document.querySelector('input').oninput=e=>`)
+            .replace('Estimated number of shares','Estimated value')
+            .replace('String(Number(e.target.value)/100)',()=>"'$'+(Number(e.target.value)*100).toFixed(2)");
+        }
+        if (process.env.TEST_INLINE) {
+          const kind=process.env.TEST_INLINE;
+          const terms='<div><span>Symbol</span><span>XYZ</span></div><div><span>Order type</span><span>Market buy</span></div>'+
+            '<div><span>Dollar amount</span><span>$20.00</span></div>';
+          const confirmation='<h1>Review order</h1>'+terms+'<div><span>Estimated value</span><span>$20.00</span></div>'+
+            '<div><span>Fee</span><span>$1.00</span></div><div><span>Available cash</span><span>$100.00</span></div>'+
+            '<button id="final">Confirm order</button>';
+          const receipt='<h2>Order Submitted</h2>'+terms+'<div><span>Order ID</span><span>venue-inline</span></div>'+
+            '<div><span>Order status</span><span>Pending</span></div>';
+          const body=['confirm','changed'].includes(kind) ? confirmation : receipt;
+          const screen=kind==='changed' ? body.replace('$1.00','$3.00') :
+            kind==='lost' ? body.replace('venue-inline','') : kind==='wrong' ? body.replace('XYZ','OTHER') : body;
+          const handler='document.querySelector("#buy").onclick=()=>{const root=document.querySelector("main");'+
+            'root.innerHTML='+JSON.stringify(screen)+';const last=document.getElementById("final");'+
+            'if(last) last.onclick=()=>root.innerHTML='+JSON.stringify(receipt)+';};';
+          views['/trade']=views['/trade'].replace("document.querySelector('input').oninput=e=>",handler+"document.querySelector('input').oninput=e=>");
+          if (kind==='short') views['/trade']=views['/trade'].replace('Power</span><h2>$100.00','Power</span><h2>$20.99');
+          if (kind==='units') views['/trade']=views['/trade'].replace('value)/100','value)/10');
+          if (kind==='currency') views['/trade']=views['/trade'].replace('>$1.00</span>','>$1.00 AED</span>');
+        }
         if (['split','duplicate'].includes(process.env.TEST_TICKET)) {
           views['/trade']=views['/trade'].replace('XYZ price','<span>XYZ</span> price')
             .replace('Estimated number of shares','Estimated number <span>of shares</span>')
@@ -230,6 +295,10 @@ async function fixture(context,options) {
         if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
       }
       const timing = process.env.TEST_TIMING;
+      if (process.env.TEST_INLINE_MCP) views['/trade']+=
+        '<section aria-label="Your Holdings"><button>Total Cash: 1.00 USD</button>'+
+        '<span>All Assets Equities Crypto Options Name Current Price Position Returns All 1D</span>'+
+        '<button>XYZ 2 $25.00 $50.00 $1.00 (2%)</button></section>';
       views['/trade/cash-breakdown']='<main><h2>Cash Breakdown</h2><div>Total Cash</div><h2>$1.00</h2><div>Cash Balances</div>'+
         '<div>Total deposits</div><div>$80.00</div><div>Cash available to withdraw</div><div>$0.50</div>'+
         '<div>Equities buying power</div><div>$0.75</div><div>Funds held against orders</div><div>$0.25</div>'+
@@ -245,6 +314,15 @@ async function fixture(context,options) {
         views['/trade/cash-breakdown']='<h2>Cash Breakdown</h2>';
       }
       if (path === '/home') overviews++;
+      if (['paired','conflict','ambiguous','moving','moving-again'].includes(timing)) {
+        if (timing.startsWith('moving') && overviews>1) views['/home']=views['/home'].replaceAll('$51.00','$53.00');
+        const cash=overviews>1 && timing==='moving' ? '3.00' : '2.00';
+        views['/trade']=views['/trade'].replace('1.00 USD',cash+' USD');
+        if (!timing.startsWith('moving')) {
+          const total='<div><span>Portfolio value</span><h2>'+(timing==='conflict'?'$49.00':'$52.00')+'</h2></div>';
+          views['/trade']='<div hidden>'+total+'</div>'+total.repeat(timing==='ambiguous'?2:1)+views['/trade'];
+        }
+      }
       if (timing === 'late') {
         views['/trade'] = views['/trade'].replace('1.00 USD','2.00 USD') +
           '<script>setTimeout(()=>document.querySelector("button").textContent="Total Cash: 1.00 USD",140)</script>';
@@ -280,6 +358,10 @@ async function fixture(context,options) {
       }
       if (process.env.TEST_DEFER && options.headless) {
         views['/home']+='<script defer src="/delayed.js"></script>';
+        if (process.env.TEST_DEFER==='all') {
+          views['/trade']+='<script defer src="/delayed.js"></script>';
+          views['/trade/transactions']+='<script defer src="/delayed.js"></script>';
+        }
       }
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });

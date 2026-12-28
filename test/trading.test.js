@@ -27,6 +27,7 @@ function fixture(t) {
       if (chunk.includes('press Enter')) child.stdin.write('\n');
       if (chunk.includes('Type YES')) child.stdin.write('YES\n');
       if (chunk.includes('Type SUBMIT')) child.stdin.write(approval+'\n');
+      if (chunk.includes('Type CONFIRM')) child.stdin.write((approval==='SUBMIT XYZ'?'CONFIRM XYZ':'')+'\n');
       if (chunk.includes('Type CANCEL')) child.stdin.write(approval+'\n');
     });
     const [code]=await once(child,'close');
@@ -247,4 +248,125 @@ test('Trade navigation reuses an approved Home without a second application load
   assert.equal(menu.result.status,'ok');
   assert.equal(menu.result.data.submitted,false);
   assert.doesNotMatch(events(),/\/trade\n/);
+});
+
+test('the inline dollar ticket requires explicit approval, checks funds and replays only a verified receipt',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const submit=['trade','submit','xyz','--side','buy','--notional','20','--account',account,'--client-order-id','inline-once'];
+  const screen={TEST_TICKET:'inline',TEST_INLINE:'direct'};
+  const clicks=()=>events().split('\n').filter(v=>v==='click').length;
+  const declined=await run(submit,'',screen);
+  assert.equal(declined.result.error.reason,'trade_declined');
+  assert.match(declined.err,/0\.2 shares.*100\.00 USD/);
+  assert.match(declined.err,/21\.00 USD/);
+  assert.equal(clicks(),1);
+  for (const bad of ['short','units','currency']) {
+    const n=clicks();
+    const fail=await run(submit,'SUBMIT XYZ',{...screen,TEST_INLINE:bad});
+    assert.equal(fail.result.error.reason,'order_unverified',bad);
+    assert.doesNotMatch(fail.err,/Type SUBMIT/);
+    assert.equal(clicks(),n+1);
+  }
+  for (const edit of ['size','price','replace','challenge']) {
+    const n=clicks();
+    const fail=await run(submit,'SUBMIT XYZ',{...screen,TEST_INLINE_EDIT:edit});
+    assert.equal(fail.result.error.reason,'order_changed',edit);
+    assert.equal(clicks(),n+1);
+  }
+  const before=clicks();
+  const {result}=await run(submit,'SUBMIT XYZ',screen);
+  assert.equal(result.status,'ok');
+  assert.equal(result.data.submitted,true);
+  assert.equal(result.data.order_id,'venue-inline');
+  assert.equal(result.data.status,'pending');
+  assert.equal(clicks(),before+2);
+  const visits=events();
+  assert.equal((await run(submit,'SUBMIT XYZ',screen)).result.data.replayed,true);
+  assert.equal(events(),visits);
+});
+
+test('an extra order review needs a separate approval and uncertain inline submissions are never retried',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  for (const kind of ['confirm','changed','wrong','lost']) {
+    const args=['trade','submit',...flags({symbol:'XYZ',type:'market',side:'buy',notional:'20',account,client_order_id:kind})];
+    const screen={TEST_TICKET:'inline',TEST_INLINE:kind};
+    const n=events().length;
+    const {result,err}=await run(args,'SUBMIT XYZ',screen);
+    const steps=events().slice(n).split('\n').filter(v=>v==='click');
+    if (kind==='confirm') {
+      assert.equal(result.status,'ok');
+      assert.equal(result.data.order_id,'venue-inline');
+      assert.match(err,/Type CONFIRM XYZ/);
+      assert.equal(steps.length,3);
+    } else {
+      assert.equal(result.error.reason,'order_uncertain',kind);
+      assert.doesNotMatch(err,/Type CONFIRM/);
+      assert.equal(steps.length,2);
+      const visits=events();
+      assert.equal((await run(args,'SUBMIT XYZ',screen)).result.error.reason,'order_uncertain');
+      assert.equal(events(),visits);
+    }
+  }
+});
+
+test('inline share orders require the right side, explicit unit selectors and sufficient shares',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  for (const kind of ['buy','sell','short']) {
+    const side=kind==='buy'?'buy':'sell';
+    const fields={symbol:'XYZ',side,type:'market',account,qty:'0.2'};
+    const screen={TEST_TICKET:'inline',TEST_SHARES:kind};
+    const preview=await run(['trade','preview',...flags(fields)],'',screen);
+    assert.equal(preview.result.status,'ok');
+    assert.equal(preview.result.data.submitted,false);
+    assert.equal(preview.result.data.estimated_value.amount,'20.00');
+    if (side==='sell') assert.equal(preview.result.data.available_shares,kind==='short'?'0.1':'5');
+    const n=events().length;
+    const {result,err}=await run(['trade','submit',...flags({...fields,client_order_id:'shares-'+kind})],'SUBMIT XYZ',screen);
+    if (kind==='short') {
+      assert.equal(result.error.reason,'order_unverified');
+      assert.doesNotMatch(err,/Type SUBMIT/);
+      assert.equal(events().slice(n).split('\n').filter(v=>v==='click').length,2);
+    } else {
+      assert.equal(result.data.order_id,'shares-1');
+      assert.match(err,side==='sell'?/Estimated proceeds after fee 19.00 USD/:/Estimated total including fee 21.00 USD/);
+    }
+  }
+});
+
+test('the trading SDK and MCP can refresh positions after a supervised inline order without enabling writes in read mode',async t=>{
+  const {env,prefix,setup,events}=fixture(t);
+  const account=await setup();
+  const live=sdk.createTradingClient();
+  for (const method of ['listAccounts','getAccount','listPositions','listActivities','getCash','submitOrder']) {
+    assert.equal(typeof live[method],'function',method);
+  }
+  const client=new Client({name:'test',version:'1'});
+  const tr=new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--trade'],
+    env:{...env,TEST_TICKET:'inline',TEST_INLINE:'direct',TEST_INLINE_MCP:'1'},stderr:'pipe'});
+  try {
+    await client.connect(tr);
+    const {tools}=await client.listTools();
+    for(const name of ['sarwa_get_account','sarwa_list_positions','sarwa_list_activities','sarwa_get_cash']){
+      assert.equal(tools.find(op=>op.name===name)?.annotations.readOnlyHint,true,name);
+    }
+    assert.equal(tools.find(op=>op.name==='sarwa_snapshot'),undefined);
+    const call=async (name,params)=>(await client.callTool({name:'sarwa_'+name,arguments:{account,...params}})).structuredContent;
+    const instruction={symbol:'XYZ',side:'buy',type:'market',notional:'20'};
+    assert.equal((await call('preview_order',instruction)).data.submitted,false);
+    assert.equal(events().split('\n').filter(e=>e==='click').length,1);
+    const send=()=>call('submit_order',{...instruction,client_order_id:'agent-inline'});
+    const result=await send();
+    if (process.platform!=='darwin') return assert.equal(result.error.reason,'terminal_required');
+    assert.equal(result.data.order_id,'venue-inline');
+    const after=events();
+    assert.equal((await send()).data.replayed,true);
+    assert.equal(events(),after);
+    assert.equal((await call('list_accounts',{account:undefined})).data.freshness.cached,false);
+    const current=await call('list_positions',{refresh:true});
+    assert.equal(current.data.freshness.cached,false);
+    assert.equal(current.data.accounts[0].positions_reconciled,true);
+  } finally {await client.close();}
 });

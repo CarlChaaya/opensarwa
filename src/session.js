@@ -191,7 +191,7 @@ function resource(route) {
 // Never follow a supplied href, a form control or a button inside a ticket.
 async function openTrade(page) {
   const nav = page.getByRole('button',{name:'Trade',exact:true});
-  if (await nav.count()!==1) return openPage(page,tradeURL);
+  if (await nav.count()!==1) return openPage(page,tradeURL,'commit');
   const control=await nav.elementHandle({timeout:3000});
   try {
     const valid=await control.evaluate(el=>{
@@ -204,7 +204,7 @@ async function openTrade(page) {
       return [...peers].some(peer=>peer.innerText.trim()==='Home' && peer.checkVisibility() &&
         !peer.closest('[aria-hidden=true],[hidden]'));
     });
-    if (!valid) return openPage(page,tradeURL);
+    if (!valid) return openPage(page,tradeURL,'commit');
     await control.click({timeout:3000});
   } finally {await control.dispose();}
   await page.waitForURL(tradeURL,{timeout:10000,waitUntil:'commit'});
@@ -494,6 +494,8 @@ export async function verify(guided = false, saved = false) {
 
 async function readApproved(page,state,scope,alias,progress,checkpoint) {
   const verifying = scope === 'verify';
+  const started=performance.now();
+  const remaining=()=>Math.max(1000,Math.min(45000,88000-Math.ceil(performance.now()-started)));
   const home = new URL(state.address).pathname==='/home';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
@@ -503,8 +505,26 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     pending = address;
     // Home has its own readiness check. A deferred script can delay
     // DOMContentLoaded even after all approved cards and totals are visible.
-    await openPage(page, address, home && address===state.address ? 'commit' : 'domcontentloaded');
+    const waitForContent=(home && address===state.address) || address===tradeURL+'/transactions';
+    await openPage(page, address, waitForContent ? 'commit' : 'domcontentloaded');
     if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
+  }
+  async function tradeView(account) {
+    if (rejected) throw new Blocked(rejected);
+    pending=tradeURL;
+    try { await openTrade(page); }
+    finally { pending=undefined; }
+    if (rejected) throw new Blocked(rejected);
+    const holdings=await readTrade(page, remaining(), scope==='details' || scope==='cash',
+      scope==='positions' || verifying ? account.balance : undefined);
+    if (account.rechecked && (!holdings?.cash || !holdings.positions?.length)) return;
+    if (holdings?.cash) account.cash=holdings.cash;
+    if (holdings?.positions?.length) account.positions=holdings.positions;
+    if (holdings?.tradeBalance) {
+      account.homeBalance=account.balance;
+      account.balance=holdings.tradeBalance;
+      account.valuation_time=null;
+    }
   }
   const guard = route => {
     const request = route.request();
@@ -564,35 +584,26 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       if (scope !== 'activity') {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
-        if (rejected) throw new Blocked(rejected);
-        pending=tradeURL;
-        try { await openTrade(page); }
-        finally { pending=undefined; }
-        if (rejected) throw new Blocked(rejected);
-        const holdings = await readTrade(page, scope==='cash' ? 25000 : undefined, scope === 'details' || scope === 'cash',
-          scope === 'positions' || verifying ? account.balance : undefined);
-        if (holdings?.cash) account.cash = holdings.cash;
+        await tradeView(account);
         if (scope==='cash' && account.cash) {
           pending=tradeURL+'/cash-breakdown';
           try { Object.assign(account,await openCashBreakdown(page,account.cash)); }
           finally { pending=undefined; }
         }
-        if (holdings?.positions?.length) account.positions = holdings.positions;
       }
       if (scope === 'activity' || scope === 'snapshot' || verifying) {
         checkpoint?.(result,'activity');
         if (verifying) progress?.('Checking recent activity.');
         progress?.('Checking Trade activity.');
         await visit('https://www.sarwa.co/trade/transactions');
-        const report = await readActivity(page, undefined, true);
+        const report = await readActivity(page, remaining(), true);
         if (report?.rows?.length) account.activity = report.rows;
         if (scope === 'activity' || verifying) account.activityReport = report;
       }
     }
-    // Only on a disagreement, recheck the approved overview once.
-    // The later provider balance is authoritative even if it still differs.
+    // Do not substitute a Home value for a contradictory same-screen total.
     if (scope === 'positions' || verifying) {
-      const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
+      const mismatches = result.accounts.filter(a => !a.homeBalance && reconcilePositions(a,true) === false);
       if (mismatches.length) {
         checkpoint?.(result,'balance_recheck');
         progress?.('Rechecking balances on Home.');
@@ -607,6 +618,14 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
           account.balance = latest.balance;
           account.valuation_time = latest.valuation_time;
           account.rechecked = true;
+          // A moving market can make both Home observations stale relative
+          // to the rows. Refresh the whole panel once within the read budget.
+          if (account.source==='trade' && account.balanceChanged &&
+              reconcilePositions(account,true)===false && performance.now()-started<30000) {
+            checkpoint?.(result,'holdings_recheck');
+            progress?.('Rechecking Trade holdings against the new balance.');
+            await tradeView(account);
+          }
         }
       }
     }

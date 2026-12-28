@@ -36,6 +36,7 @@ opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD]
 opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
 opensarwa review --trade                 Open Sarwa Trade for manual review only
 opensarwa trade preview <ticker> --side buy --notional <USD>
+opensarwa trade submit <ticker> --side buy --notional <USD> --account <id> --client-order-id <unique-id>
 opensarwa trade preview [--account <id>] --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
 opensarwa trade submit --account <id> --symbol <ticker> --type market|limit --side buy|sell --qty <shares> --client-order-id <unique-id>
 opensarwa trade get --account <id> --id <Sarwa-order-id>
@@ -99,7 +100,10 @@ async function dispatch(args) {
       return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
     }
     if (flags.length === 1 && ['--help','-h'].includes(flags[0])) return usage(op,paper);
-    if (op.command==='trade preview' && flags[0] && !flags[0].startsWith('-')) flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
+    if (['trade preview','trade submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
+      flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
+      if (op.command==='trade submit' && !flags.includes('--type')) flags.push('--type','market');
+    }
     return op.call(parseOptions(op,flags));
   }
   if (paper) throw new Blocked('invalid_command');
@@ -132,7 +136,7 @@ function serverOptions(args) {
   if (args.length === 1) return [operations];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
-  if (args.length === 2 && args[1] === '--trade') return [[accounts,cash,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
+  if (args.length === 2 && args[1] === '--trade') return [[accounts,details,cash,positions,activities,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
     const selected = operations.filter(op => names.has(op.name));
