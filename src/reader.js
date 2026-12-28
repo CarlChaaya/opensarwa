@@ -2,9 +2,9 @@ import { withReader } from './session.js';
 import { Blocked } from './values.js';
 
 const lifetime = 10_000;
+const maxAnswers = 8;
 
-// One short-lived, process-local session per client. Only the most recent
-// validated answer is reusable, under the same approval, command and filters.
+// Reuse only validated answers in the same locked browser and approval.
 export function createReader() {
   const queue = [];
   let worker, wake, closed = false;
@@ -25,19 +25,28 @@ export function createReader() {
   }
 
   async function serve({read,validate,park,onIdle}) {
-    let last;
+    const answers=new Map();
     while (queue.length && !closed) {
-      const {key,refresh,perform,resolve} = queue[0];
+      const {key,refresh,perform,resolve,project} = queue[0];
       validate();
-      const age = last && Date.now() - last.time;
-      let result;
-      if (last && !refresh && key === last.key && age >= 0 && age < lifetime &&
-          performance.now() - last.started < lifetime) {
-        result = structuredClone(last.result);
-        result.data.freshness = {cached:true,age_ms:age};
+      if (refresh || !key) answers.clear();
+      const now=Date.now(), tick=performance.now();
+      for (const [name,entry] of answers) {
+        const elapsed=tick-entry.completed,age=now-entry.retrieved;
+        if (age<0 || elapsed<0 || Math.max(age,elapsed)>=lifetime) answers.delete(name);
+      }
+      let hit=answers.get(key);
+      let result=hit && structuredClone(hit.result);
+      if (!hit && project) {
+        for (const entry of answers.values()) {
+          if (entry.result.data.source!=='portfolio') continue;
+          result=project(entry.result.data);
+          if (result) {hit=entry; break;}
+        }
+      }
+      if (hit) {
+        result.data.freshness = {cached:true,age_ms:Math.floor(Math.max(now-hit.retrieved,tick-hit.completed))};
       } else {
-        last = undefined;
-        const started = performance.now();
         result = await perform(read);
         await park();
         validate();
@@ -45,8 +54,10 @@ export function createReader() {
         if (key && result.data.home_earnings_reconciled !== false &&
             result.data.inventory?.home_earnings_reconciled !== false &&
             !result.data.accounts?.some(a => 'positions_reconciled' in a && a.positions_reconciled !== true)) {
-          last = {key,started,time:Date.parse(result.data.retrieved_at),result:structuredClone(result)};
-        }
+          if (result.data.source==='portfolio') answers.clear();
+          if (answers.size>=maxAnswers) answers.delete(answers.keys().next().value);
+          answers.set(key,{completed:performance.now(),retrieved:Date.parse(result.data.retrieved_at),result:structuredClone(result)});
+        } else answers.clear();
       }
       queue.shift();
       resolve(result);
@@ -70,11 +81,11 @@ export function createReader() {
   }
 
   return {
-    request(key,refresh,perform) {
+    request(key,refresh,perform,project) {
       if (closed) throw new Blocked('client_closed');
       if (queue.length >= 32) throw new Blocked('busy');
       return new Promise((resolve,reject) => {
-        queue.push({key,refresh,perform,resolve,reject});
+        queue.push({key,refresh,perform,resolve,reject,project});
         wake?.();
         worker ??= drain();
       });

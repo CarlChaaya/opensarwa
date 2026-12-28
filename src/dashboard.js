@@ -109,7 +109,7 @@ function inventory({address, settling, scope, target}) {
     'balance','account value','portfolio value','currency','as of','valuation date'];
   if (scope === 'positions' || scope === 'verify') labels.push('cash');
   if (scope === 'details') labels.push('unsettled funds','unsettled cash');
-  if (['details','snapshot'].includes(scope)) labels.push('fees','cash','invested value','buying power','available to withdraw');
+  if (['details','snapshot','portfolio','portfolio_activity'].includes(scope)) labels.push('fees','cash','invested value','buying power','available to withdraw');
   const label = el => text(el).toLowerCase().replace(/:$/, '');
   function readTable(table, columns) {
     const rows = [...table.rows].filter(visible);
@@ -163,7 +163,7 @@ function inventory({address, settling, scope, target}) {
       const name = label(table.caption);
       const type = ['positions', 'holdings'].includes(name) ? 'positions' :
         ['activity', 'transactions'].includes(name) ? 'activity' : null;
-      if (!type || (scope !== 'snapshot' && scope !== 'verify' && scope !== type)) continue;
+      if (!type || (!['snapshot','verify','portfolio_activity'].includes(scope) && (scope==='portfolio' ? 'positions' : scope)!==type)) continue;
       if (type in card) return { error: 'inventory' };
       card[type] = readTable(table, type === 'positions' ?
         ['symbol','ticker','quantity','market value','currency'] : ['date','type','status','amount','currency']);

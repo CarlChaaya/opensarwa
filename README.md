@@ -12,9 +12,11 @@
 
 > How much do I have across Trade, Invest and Save? Show each balance, its currency and the valuation date if available.
 
-OpenSarwa runs on your computer and reads the English Sarwa dashboard. The published package can [prepare an order](#prepare-an-order) or [practice with simulated money](#paper-trading). The release candidate adds [cash and supervised trading](#supervised-trading). This project is independent of Sarwa.
+OpenSarwa runs on your computer and reads the English Sarwa dashboard. The published package can [prepare an order](#prepare-an-order) or [practice with simulated money](#paper-trading). The release candidate adds [a combined portfolio view](#see-your-portfolio) and [supervised trading](#supervised-trading). This project is independent of Sarwa.
 
 ## Quick start
+
+**Already have the 0.4.0-rc.4 bundle?** Unzip it, open Terminal in that folder and follow [the candidate setup](#install-the-release-candidate). Already connected? Run `opensarwa --version` and skip sign-in. For the public version, start below.
 
 **1. Install OpenSarwa.** On a Mac or Linux computer, install [Node.js LTS](https://nodejs.org/en/download) (22.12 or newer). The command below installs [0.3.0-rc.4](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.3.0-rc.4) directly from GitHub.
 
@@ -61,6 +63,18 @@ You're ready. Future reads use your saved sign-in and run only when requested. I
 OpenSarwa recognized the product but couldn't confirm whether it is an individual, joint or corporate account. Check the account in Sarwa before approving access. If you're unsure, close the window.
 
 </details>
+
+### See your portfolio
+
+**Requires the [release candidate](#install-the-release-candidate).** Start with one command to see balances, buying power, cash and holdings across your accounts.
+
+```sh
+opensarwa portfolio
+```
+
+The default skips transactions. Add `--activity-limit 5` for the five most recent visible events per account. To focus on one account, copy its ID from `opensarwa accounts list` and add `--account ACCOUNT_ID`. For cash alone, run `opensarwa cash`.
+
+Home and Trade can update at different times. Check each account’s reconciliation result before adding up holdings. If the numbers disagree, use the balance Sarwa displays and check the detailed view. An unavailable value is never treated as zero.
 
 ## Connect your agent
 
@@ -115,6 +129,8 @@ Use the [global Copilot configuration](https://code.visualstudio.com/docs/agents
 **Save, restart your app** and approve the tool if prompted. In a new chat, ask the question at the top of this page. Compare the answer with the table from step 3.
 
 **Want holdings and transactions too?** Replace `--balances` with `--read` in your app's command, replace the previous settings and restart the app. This mode also lets your agent prepare unsent drafts. Try asking *“Which holdings are visible in Trade? Does their value plus cash match the account balance?”*
+
+**Using the candidate with an agent?** Choose `--read` and try *“Use the portfolio tool once. Show each account, the cash I can trade with and any holdings that don’t reconcile.”* This reads related information together. Existing clients with a generated tool list need the new configuration to see the portfolio tool. Your saved login still works.
 
 **Need the latest figure?** Ask your agent to refresh. It can reuse the last identical result for up to 10 seconds. A refresh makes a new dashboard request. Sarwa's own valuation date may be earlier.
 
@@ -215,13 +231,15 @@ Nothing is prefilled. Check the account, symbol, side, size, price and fees in S
 
 ## Supervised trading
 
-> **Release candidate only · Real money.** Version 0.4.0-rc.1 uses the English Sarwa Trade website. Real order submission and cancellation have not been verified with the broker. Use these commands only for an intended trade and only where your agreement permits automated order entry. For testing, use [paper trading](#paper-trading).
+> **Release candidate only · Real money.** Version 0.4.0-rc.4 uses the English Sarwa Trade website. Real order submission and cancellation have not been verified with the broker. Use these commands only for an intended trade and only where your agreement permits automated order entry. For testing, use [paper trading](#paper-trading).
+
+### Install the release candidate
 
 **Already installed?** Run `opensarwa --version`. If you received the candidate archive, open Terminal in its folder, verify the checksum and install it locally. The public quick start installs the earlier version.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-npm install --global --ignore-scripts ./opensarwa-0.4.0-rc.1.tgz
+npm install --global --ignore-scripts ./opensarwa-0.4.0-rc.4.tgz
 ```
 
 If you are already connected, keep your saved login. Otherwise run `opensarwa login` once. On a Mac you can use `opensarwa login --guided` for local prompts. Use your regular operating system account and leave the browser's credential protection enabled. Later commands reuse the saved session. The optional one-time `verify` check does not save a login.
@@ -231,7 +249,7 @@ opensarwa cash
 opensarwa trade preview SYMBOL --side buy --notional 20
 ```
 
-Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It reads the estimate and fee without submitting. The price and share estimate may change before a fill.
+Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It checks the quote, fee and available funds or shares without submitting. The `checks` field reports the result. The `estimated_total` includes the fee for a buy or deducts it for a sale. A passed check is an estimate and gives no approval to trade. The price and share estimate may change before a fill.
 
 | What you want | What to expect |
 | --- | --- |
@@ -267,6 +285,15 @@ Check every value in your private terminal. Press Return to stop. Entering the d
 
 Keep the same client order ID for the same instruction. The duplicate check applies on this computer only. Reusing the ID with different terms is blocked.
 
+**Recover an order after an interruption.** Run the first command to look up a recorded submission using your own reference. It checks the current status on Sarwa without placing another order. The second command lists recognizable order IDs visible in Sarwa.
+
+```sh
+opensarwa trade get --account ACCOUNT_ID --client-order-id UNIQUE_ID
+opensarwa trade list --account ACCOUNT_ID
+```
+
+This lookup requires a matching local receipt created by version 0.4.0-rc.2 or later. A list of visible orders can be incomplete. If a receipt is missing, the status is uncertain or details conflict, check the Orders screen in Sarwa and look up the exact broker ID. Never infer that a missing order failed or match it by a similar quantity or timestamp.
+
 - Buy or sell a stock or ETF by share quantity. For a market order, use `--type market` and omit the limit price. Market buys also accept `--notional` in USD instead of `--qty`. Market prices can change.
 - A receipt reports the observed order status. A pending order can still fill. A replay returns the original receipt. Check the current status using Sarwa’s order ID, which differs from the local client order ID.
 - If you see `order_uncertain`, **stop and check Orders in Sarwa**. An order or cancellation may already have gone through. Never repeat it under a different ID or from a different machine.
@@ -282,7 +309,7 @@ Cancellation requires its own confirmation. A pending cancellation can still fil
 
 The trading server and SDK also support fresh account, cash, holdings and activity reads. They skip the answer cache.
 
-**Node.js** callers can use `createTradingClient()` with `previewOrder`, `submitOrder`, `getOrder` and `cancelOrder`. Writes require a private interactive terminal. Inspect arguments with `opensarwa trade submit --schema`. The browser uses ordinary dashboard controls and has no broker API credentials. See [security and storage](SECURITY.md).
+**Node.js** callers can use `createTradingClient()` with `previewOrder`, `submitOrder`, `listOrders`, `getOrder` and `cancelOrder`. Writes require a private interactive terminal. Inspect arguments with `opensarwa trade submit --schema`. The browser uses ordinary dashboard controls and has no broker API credentials. See [security and storage](SECURITY.md).
 
 </details>
 
@@ -381,10 +408,24 @@ try {
 | `activities list` | `listActivities({account, from, to, limit})` | `sarwa_list_activities` |
 | `orders prepare` | `prepareOrder({symbol, side, type, qty, limit_price})` | `sarwa_prepare_order` |
 
-**Freshness and scope.** The CLI prints tables in Terminal and JSON when piped. Append `--format json` for explicit JSON. Standalone CLI commands and top-level Node.js functions make fresh reads. An MCP server or `createClient()` can reuse one validated response in memory for up to 10 seconds. The command, account and filters must match. The browser closes after 10 seconds of inactivity. No scheduled polling or hosted service is involved.
+The candidate also supports the following operations. The last five require the dedicated trading client or server.
+
+| CLI | Node.js | MCP |
+| --- | --- | --- |
+| `portfolio` | `getPortfolio({account, activity_limit})` | `sarwa_get_portfolio` |
+| `cash` | `getCash({account})` | `sarwa_get_cash` |
+| `trade preview` | `previewOrder(order)` | `sarwa_preview_order` |
+| `trade submit` | `submitOrder(order)` | `sarwa_submit_order` |
+| `trade list` | `listOrders({account})` | `sarwa_list_orders` |
+| `trade get` | `getOrder({account, client_order_id})` or `getOrder({account, id})` | `sarwa_get_order` |
+| `trade cancel` | `cancelOrder({account, id})` | `sarwa_cancel_order` |
+
+A true `capabilities.trading` on a trading client means that the verified account is eligible for a supervised request. It does not establish permission, tradability or broker acceptance. Default read clients cannot submit orders.
+
+**Freshness and scope.** The CLI prints tables in Terminal and JSON when piped. Append `--format json` for explicit JSON. Standalone CLI commands and top-level Node.js functions make fresh reads. The candidate’s read MCP server and `createClient()` keep up to eight validated answers per client in memory for up to 10 seconds after retrieval. Exact repeat questions reuse a result. The portfolio result can also answer narrower cash and positions requests for the same or a selected account without exposing unrelated fields. The trading client always makes fresh requests. The browser closes after 10 seconds of inactivity. No scheduled polling or hosted service is involved.
 
 - `data.freshness.cached` indicates reuse. `age_ms` is the age of a reused result, zero on a new read. `retrieved_at` stays unchanged on a cache hit. `valuation_time` is the provider's timestamp when shown.
-- Use `refresh: true` in Node.js or MCP, or `--refresh` in the CLI, for a new read. Failed refreshes never fall back to a previous result. Unreconciled holdings always trigger another read.
+- Use `refresh: true` in Node.js or MCP, or `--refresh` in the CLI, for a new read. A refresh clears all cached answers for the client. Failed refreshes never fall back to a previous result. Unreconciled holdings always trigger another read.
 - During a burst, one browser handles requests in order. Disconnect or a new login can reclaim an idle session. An active operation may return `busy` to a second process.
 
 Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs persist within an approval and rotate on reauthorization. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
@@ -414,10 +455,13 @@ From a source checkout, install dependencies and Chromium once. The tests then r
 npm ci --ignore-scripts
 npx --no-install playwright install chromium
 npm test --offline
+npm run benchmark --offline
 npm pack --ignore-scripts --offline
 ```
 
-The last command creates `opensarwa-0.4.0-rc.1.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
+
+The last command creates `opensarwa-0.4.0-rc.4.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

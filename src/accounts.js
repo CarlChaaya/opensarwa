@@ -10,7 +10,7 @@ export const account = z.strictObject({
   ownership:z.enum(['Individual','Joint','Corporate','unknown']),
   balance:money, valuation_time:valuationTime,
   capabilities:z.strictObject({
-    positions:access, activity:access, orders:z.literal(false), history:z.literal(false), trading:z.literal(false)
+    positions:access, activity:access, orders:z.boolean(), history:z.literal(false), trading:z.boolean()
   }),
   coverage:z.strictObject({balance:z.literal('visible'), ownership:visibility, valuation_time:visibility})
 });
@@ -28,7 +28,14 @@ const overview = z.strictObject({
   omitted:z.array(z.enum(['details','positions','activity','orders','history']))
 });
 
-export function accountView(a,result) {
+function routeAllowed(a,result) {
+  return result.inventory.home_balance_reconciled===true && a.balance.currency==='USD' &&
+    (result.tradeCount ?? result.accounts.filter(row=>row.product==='Trade').length)===1;
+}
+
+export function accountView(a,result,supervised=false) {
+  const enabled=supervised && a.product==='Trade' && routeAllowed(a,result);
+
   const save = a.product.startsWith('Save');
   const route = !result.inventory.home_balance_reconciled ? 'embedded_only' :
     ['Trade','Invest'].includes(a.product) ? 'detail_view' : 'unverified';
@@ -36,26 +43,28 @@ export function accountView(a,result) {
     id:a.alias, type:save ? 'save' : a.product.toLowerCase(),
     variant:save && a.product !== 'Save' ? a.product : null,
     ownership:a.ownership, balance:a.balance, valuation_time:a.valuation_time,
-    capabilities:{positions:route,activity:route,orders:false,history:false,trading:false},
+    capabilities:{positions:route,activity:route,orders:enabled,history:false,trading:enabled},
     coverage:{balance:'visible', ownership:a.coverage.ownership, valuation_time:a.coverage.valuation_time}
   };
 }
 
-export function accountList(result) {
+export function accountList(result,supervised=false) {
   const {scope, inventory, overall_balance, retrieved_at} = result;
   return {
     source:inventory.home_balance_reconciled ? 'home' : 'dashboard',
     scope, inventory, overall_balance, retrieved_at,
-    accounts:result.accounts.map(a => accountView(a,result)),
+    accounts:result.accounts.map(a => accountView(a,result,supervised)),
     omitted:['details','positions','activity','orders','history']
   };
 }
 
-export const accounts = operation({
+const listOperation = supervised => operation({
   dashboard:true, command:'accounts list', name:'sarwa_list_accounts', data:overview,
   description:'List visible authorized accounts, IDs, balances and valuation dates in one overview read. Overall balance is the reconciled dashboard figure. Coverage may be partial.',
-  execute:async (_,read = readAccounts) => accountList(await read('accounts'))
+  execute:async (_,read = readAccounts) => accountList(await read('accounts'),supervised)
 });
+
+export const accounts=listOperation(false), tradeAccounts=listOperation(true);
 
 export const demoOperation = operation({
   command:'demo', name:'sarwa_demo_accounts', data:overview,

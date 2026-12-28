@@ -103,14 +103,23 @@ function holdings({expected, cashOnly,control,includeBalance}) {
   // Read a current total only from an unambiguous label/value pair above
   // this holdings panel. Do not inspect charts or use a computed total.
   const result={cash,positions};
-  if (includeBalance && scoped.length===1) {
+  if (includeBalance) {
+    const skip='button,[role=button],a,svg,form,table,[role=tooltip],aside,nav,figure,[role=img]';
+    // Some layouts label the holdings region, others use a heading in main.
+    // In either case a balance in a sidebar or another panel is unrelated.
+    const anchors=scoped.length ? scoped : [...document.querySelectorAll(':is(main,[role=main]) :is(h1,h2,h3,h4,[role=heading])')]
+      .filter(el=>visible(el) && !el.closest(skip) && el.innerText.trim()==='Your Holdings');
+    if (anchors.length!==1) return result;
+    const [anchor]=anchors, main=anchor.closest('main,[role=main]');
+    if (!scoped.length && (!main || !main.contains(cashRows[0]?.button ?? null) ||
+        !rows.every(row=>main.contains(row.button)))) return result;
     const labels=[...document.querySelectorAll('div,span,p,h1,h2,h3,dt')].filter(el=>
-      !el.children.length && visible(el) && !el.closest('button,[role=button],a,svg,form,table,[role=tooltip]') &&
-      !el.contains(root) && (el.compareDocumentPosition(root)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+      !el.children.length && visible(el) && !el.closest(skip) && el.closest('main,[role=main]')===main &&
+      !el.contains(anchor) && (el.compareDocumentPosition(anchor)&Node.DOCUMENT_POSITION_FOLLOWING) &&
       /^(?:(?:total )?(?:account|portfolio) value|account balance|total equity|sarwa trade balance):?$/i.test(el.innerText.trim()));
     if (labels.length===1) {
       const value=labels[0].nextElementSibling;
-      if (value && visible(value) && !value.matches('button,[role=button],a,svg') &&
+      if (value && visible(value) && !value.closest(skip) &&
           !value.querySelector('input,button,a,svg,[role=button],[hidden],[aria-hidden=true]')) {
         const match=/^(?:\$\s*([\d,.]+)(?:\s*USD)?|([\d,.]+)\s*USD)$/.exec(value.innerText.trim());
         const amount=match && decimal(match[1] ?? match[2]);

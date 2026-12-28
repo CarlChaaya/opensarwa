@@ -30,7 +30,7 @@ function origin(a, result) {
   return a.source ?? (result.inventory.home_balance_reconciled ? 'home' : 'dashboard');
 }
 
-export const details = operation({
+const detailOperation = supervised => operation({
   dashboard:true, command:'accounts get', name:'sarwa_get_account', params:input({account:id}),
   description:'Get one approved account by ID, including available cash measures and fees. Missing fields are unknown. Use accounts list for IDs.',
   data:z.strictObject({
@@ -40,7 +40,7 @@ export const details = operation({
   async execute({account},read = readAccounts) {
     const result = await read('details',account);
     const [a] = result.accounts;
-    const view = accountView(a,result);
+    const view = accountView(a,result,supervised);
     for (const field of detailFields) {
       view[field] = a[field];
       view.coverage[field] = a.coverage[field];
@@ -50,34 +50,51 @@ export const details = operation({
   }
 });
 
+export const details=detailOperation(false), tradeDetails=detailOperation(true);
+
+const positionAccount=z.strictObject({
+  ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
+  balance_source:z.enum(['home','trade','dashboard']),
+  home_balance:money.nullable().describe('Earlier Home balance when Trade supplies a separate total.'),
+  positions_reconciled:z.boolean().nullable(),
+  balance_difference:money.nullable().describe('Balance minus cash and visible holdings. Never treat this as cash.'),
+  reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
+  coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
+});
+
+function positionView(a,result) {
+  const {matched,difference}=comparePositions(a);
+  return {
+    id:a.alias,source:origin(a,result),valuation_time:a.valuation_time,cash:a.cash,balance:a.balance,
+    balance_source:a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
+    home_balance:a.homeBalance ?? null,positions:a.positions,positions_reconciled:matched,
+    reconciliation:positionCheck(a,matched),balance_difference:difference,
+    coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
+  };
+}
+
+// Project only the exact contract requested. No holdings in a cash response,
+// no activity or spending limits in a positions response.
+function projectRows(schema) {
+  const selected=z.array(z.object(schema.shape));
+  return (portfolio,filters)=>{
+    if (portfolio.account_filter && filters.account!==portfolio.account_filter) return;
+    const rows=portfolio.accounts.filter(a=>!filters.account || filters.account===a.id);
+    if (!rows.length) return;
+    const accounts=selected.parse(rows);
+    return {retrieved_at:portfolio.retrieved_at,accounts,
+      ...(schema===cashAccount && {visible_cash_total:visibleCashTotal(accounts)})};
+  };
+}
+
 export const positions = operation({
-  dashboard:true, command:'positions list', name:'sarwa_list_positions', params:input({account:id.optional()}),
+  dashboard:true,command:'positions list',name:'sarwa_list_positions',params:input({account:id.optional()}),
   description:'Read visible holdings and cash, optionally for one account ID. Report any mismatch or missing evidence. Never infer a total if positions_reconciled is not true.',
-  data:z.strictObject({
-    retrieved_at:z.iso.datetime(),
-    accounts:z.array(z.strictObject({
-      ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
-      balance_source:z.enum(['home','trade','dashboard']),
-      home_balance:money.nullable().describe('Earlier Home balance when the Trade screen provides its own total.'),
-      positions_reconciled:z.boolean().nullable(),
-      balance_difference:money.nullable().describe('Displayed balance minus cash and visible holdings. A discrepancy is not a cash adjustment.'),
-      reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
-      coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
-    }))
-  }),
-  async execute({account},read = readAccounts) {
-    const result = await read('positions',account);
-    return {retrieved_at:new Date().toISOString(), accounts:result.accounts.map(a => {
-      const {matched,difference} = comparePositions(a);
-      const reconciliation = positionCheck(a,matched);
-      return {
-        id:a.alias, source:origin(a,result), valuation_time:a.valuation_time, cash:a.cash, balance:a.balance,
-        balance_source:a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
-        home_balance:a.homeBalance ?? null,
-        positions:a.positions, positions_reconciled:matched, reconciliation, balance_difference:difference,
-        coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
-      };
-    })};
+  data:z.strictObject({retrieved_at:z.iso.datetime(),accounts:z.array(positionAccount)}),
+  fromPortfolio:projectRows(positionAccount),
+  async execute({account},read=readAccounts) {
+    const result=await read('positions',account);
+    return {retrieved_at:new Date().toISOString(),accounts:result.accounts.map(a=>positionView(a,result))};
   }
 });
 
@@ -101,6 +118,12 @@ function activityView(a, result, {from,to,limit}) {
   };
 }
 
+const activityCoverage=z.strictObject({
+  complete:z.literal(false),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
+  ambiguous:count.nullable(),truncated:z.boolean().nullable()
+});
+const activityRows=z.array(activity).max(100).nullable();
+
 export const activities = operation({
   dashboard:true, command:'activities list', name:'sarwa_list_activities',
   params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
@@ -108,11 +131,7 @@ export const activities = operation({
   data:z.strictObject({
     retrieved_at:z.iso.datetime(), filters:z.strictObject(filters),
     accounts:z.array(z.strictObject({
-      id, source, activity:z.array(activity).max(100).nullable(),
-      coverage:z.strictObject({
-        complete:z.literal(false), observed:count.nullable(), accepted:count.nullable(), unsupported:count.nullable(),
-        ambiguous:count.nullable(), truncated:z.boolean().nullable()
-      })
+      id,source,activity:activityRows,coverage:activityCoverage
     }))
   }),
   async execute({account,from,to,limit},read = readAccounts) {
@@ -123,23 +142,53 @@ export const activities = operation({
   }
 });
 
+const cashAccount=z.strictObject({
+  ...asOf,type:account.shape.type,cash:money.nullable(),available_to_withdraw:money.nullable(),
+  equities_buying_power:money.nullable(),crypto_buying_power:money.nullable(),held_for_orders:money.nullable()
+});
+const total=money.nullable().describe('Cash in the returned accounts only. Unknown if cash is missing or currencies differ. Includes managed cash.');
+
+function cashView(a,result) {
+  return {
+    id:a.alias,type:accountView(a,result).type,source:origin(a,result),valuation_time:a.valuation_time,
+    cash:a.cash,available_to_withdraw:a.available_to_withdraw,
+    equities_buying_power:a.equities_buying_power ?? null,crypto_buying_power:a.crypto_buying_power ?? null,
+    held_for_orders:a.held_for_orders ?? null
+  };
+}
+
 export const cash = operation({
   dashboard:true,command:'cash',name:'sarwa_get_cash',params:input({account:id.optional()}),
   description:'Check cash by account and currency. Trade cash, withdrawable cash and buying power overlap. Never add them together or treat managed Invest cash as spendable in Trade.',
-  data:z.strictObject({retrieved_at:z.iso.datetime(),
-    visible_cash_total:money.nullable().describe('Cash in the returned accounts only. Unknown if cash is missing or currencies differ. Includes managed cash.'),
-    accounts:z.array(z.strictObject({
-    id,type:account.shape.type,source,valuation_time:valuationTime,cash:money.nullable(),
-    available_to_withdraw:money.nullable(),equities_buying_power:money.nullable(),
-    crypto_buying_power:money.nullable(),held_for_orders:money.nullable()
-  }))}),
+  data:z.strictObject({retrieved_at:z.iso.datetime(),visible_cash_total:total,accounts:z.array(cashAccount)}),
+  fromPortfolio:projectRows(cashAccount),
   async execute({account},read=readAccounts) {
     const result=await read('cash',account);
-    return {retrieved_at:new Date().toISOString(),visible_cash_total:visibleCashTotal(result.accounts),accounts:result.accounts.map(a=>({
-      id:a.alias,type:accountView(a,result).type,source:origin(a,result),valuation_time:a.valuation_time,
-      cash:a.cash,available_to_withdraw:a.available_to_withdraw,
-      equities_buying_power:a.equities_buying_power ?? null,crypto_buying_power:a.crypto_buying_power ?? null,
-      held_for_orders:a.held_for_orders ?? null
-    }))};
+    return {retrieved_at:new Date().toISOString(),visible_cash_total:visibleCashTotal(result.accounts),
+      accounts:result.accounts.map(a=>cashView(a,result))};
+  }
+});
+
+export const portfolio = operation({
+  dashboard:true,command:'portfolio',name:'sarwa_get_portfolio',
+  description:'Get balances, visible cash, Trade spending limits and reconciled holdings together. Optional activity_limit includes recent events per account. Check reconciliation before totaling positions. Never add buying power to cash.',
+  params:input({account:id.optional(),activity_limit:z.int().min(1).max(100).optional()}),
+  data:z.strictObject({
+    source:z.literal('portfolio'),account_filter:id.nullable(),retrieved_at:z.iso.datetime(),
+    overview_at:z.iso.datetime(),overall_balance:money.nullable(),visible_cash_total:total,
+    accounts:z.array(positionAccount.extend({...cashAccount.shape,variant:account.shape.variant,
+      ownership:account.shape.ownership,activity:activityRows.optional(),activity_coverage:activityCoverage.optional()}))
+  }),
+  async execute({account,activity_limit},read=readAccounts) {
+    const result=await read(activity_limit ? 'portfolio_activity' : 'portfolio',account);
+    return {source:'portfolio',account_filter:account ?? null,retrieved_at:new Date().toISOString(),
+      overview_at:result.retrieved_at,overall_balance:account ? null : result.overall_balance,
+      visible_cash_total:visibleCashTotal(result.accounts),
+      accounts:result.accounts.map(a=>{
+        const {variant,ownership}=accountView(a,result);
+        const recent=activity_limit && activityView(a,result,{limit:activity_limit});
+        return {...positionView(a,result),...cashView(a,result),variant,ownership,
+          ...(recent && {activity:recent.activity,activity_coverage:recent.coverage})};
+      })};
   }
 });

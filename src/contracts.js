@@ -16,7 +16,7 @@ const failure = z.strictObject({
 
 // A top-level object lets the MCP SDK advertise an output schema, including
 // the structured error case validated by clients even when isError is true.
-export function operation({command, name, description, params = input({}), data, execute, partial = true, dashboard = false}) {
+export function operation({command, name, description, params = input({}), data, execute, fromPortfolio, partial = true, dashboard = false}) {
   if (dashboard) {
     params = params.safeExtend({
       refresh:z.boolean().optional().describe('Force a new dashboard read. Otherwise a result up to 10 seconds old may be reused.')
@@ -41,8 +41,7 @@ export function operation({command, name, description, params = input({}), data,
     const result = await run(async () => {
       const parsed = params.safeParse(args);
       if (!parsed.success) throw new Blocked('invalid_arguments');
-      async function perform(read) {
-        const body = await execute(parsed.data,read);
+      function checkedResult(body) {
         if (dashboard) body.freshness = {cached:false,age_ms:0};
         const checked = output.safeParse({
           schema_version:1, status:success, data:body, error:null
@@ -50,9 +49,14 @@ export function operation({command, name, description, params = input({}), data,
         if (!checked.success) throw new Blocked('invalid_result');
         return checked.data;
       }
+      const perform=async read=>checkedResult(await execute(parsed.data,read));
       if (!dashboard || !session) return perform();
       const {refresh,...filters} = parsed.data;
-      return session.request(JSON.stringify([command,filters]),refresh,perform);
+      const project=fromPortfolio && (portfolio=>{
+        const body=fromPortfolio(portfolio,filters);
+        return body && checkedResult(body);
+      });
+      return session.request(JSON.stringify([command,filters]),refresh,perform,project);
     });
     if (result.status !== 'blocked') return result;
     const {reason, message} = result;

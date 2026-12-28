@@ -370,3 +370,112 @@ test('the trading SDK and MCP can refresh positions after a supervised inline or
     assert.equal(current.data.accounts[0].positions_reconciled,true);
   } finally {await client.close();}
 });
+
+test('order recovery uses the client reference to fetch fresh status without resending',async t=>{
+  const {setup,run,events}=fixture(t);
+  const account=await setup();
+  const ref={account,client_order_id:'recover'};
+  const get=['trade','get',...flags(ref)];
+  assert.equal((await run(get)).result.error.reason,'order_reference_unknown');
+  assert.equal((await run([...get,'--id','venue-123'])).result.error.reason,'invalid_arguments');
+  assert.equal((await run(['trade','get','--account',account])).result.error.reason,'invalid_arguments');
+  const sent=await run(['trade','submit',...flags({...order,...ref})],'SUBMIT XYZ');
+  assert.equal(sent.result.data.status,'pending');
+  const n=events().length;
+  const current=await run(get);
+  assert.equal(current.result.data.order_id,'venue-123');
+  assert.equal(current.result.data.status,'partially_filled');
+  assert.equal(current.result.data.client_order_id,'recover');
+  assert.equal(events().slice(n).split('\n').filter(v=>v==='click').length,2);
+  const other=await run(['trade','get',...flags({...ref,account:'0000000000000000'})]);
+  assert.equal(other.result.error.reason,'order_reference_unknown');
+  const wrong=await run(get,'',{TEST_TICKET:'wrong'});
+  assert.equal(wrong.result.error.reason,'order_reference_conflict');
+  assert.equal(wrong.result.data,null);
+  await run(['disconnect']);
+  assert.equal((await run(get)).result.error.reason,'permission_required');
+});
+
+test('visible order references are read without opening a row and uncertainty is never resolved by guessing',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const ref={account,client_order_id:'missing'};
+  const lost=await run(['trade','submit',...flags({...order,...ref})],'SUBMIT XYZ',{TEST_TICKET:'lost'});
+  assert.equal(lost.result.error.reason,'order_uncertain');
+  const before=events();
+  const result=await run(['trade','get',...flags(ref)]);
+  assert.equal(result.result.error.reason,'order_uncertain');
+  assert.equal(before,events());
+  const listed=await run(['trade','list','--account',account]);
+  assert.equal(listed.result.status,'partial');
+  assert.equal(listed.result.data.complete,false);
+  assert.deepEqual(listed.result.data.orders,[{order_id:'venue-123'},{order_id:'venue-1234'}]);
+  assert.equal(events().slice(before.length).split('\n').filter(v=>v==='click').length,1);
+  assert.equal((await run(['trade','list','--account',account],'',{TEST_TICKET:'duplicate-order'})).result.error.reason,'order_unverified');
+  assert.equal((await run(['trade','get',...flags(ref)])).result.error.reason,'order_uncertain');
+});
+
+test('trading clients offer matching symbol defaults, recovery, order listing and account reads',async t=>{
+  const {run,env,prefix,setup}=fixture(t);
+  const account=await setup();
+  assert.equal(typeof sdk.createTradingClient().listOrders,'function');
+  assert.equal(typeof sdk.createTradingClient().getPortfolio,'function');
+  const client=new Client({name:'recovery',version:'1'});
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--trade'],env,stderr:'pipe'}));
+    const {tools}=await client.listTools();
+    for (const name of ['sarwa_list_orders','sarwa_get_portfolio','sarwa_get_order']) assert.equal(tools.find(t=>t.name===name)?.annotations.readOnlyHint,true);
+    const submit=tools.find(t=>t.name==='sarwa_submit_order');
+    assert.ok(!submit.inputSchema.required.includes('type'));
+    const sent=await run(['trade','submit',...flags({...order,account,client_order_id:'mcp-recovery'})],'SUBMIT XYZ');
+    assert.equal(sent.result.data.status,'pending');
+    const call=async (name,args)=>(await client.callTool({name:'sarwa_'+name,arguments:{account,...args}})).structuredContent;
+    assert.equal((await call('list_orders',{})).data.orders.length,2);
+    assert.equal((await call('get_order',{client_order_id:'mcp-recovery'})).data.status,'partially_filled');
+  } finally {await client.close();}
+});
+
+test('previews use the same financial checks as submission without reserving an order ID or pressing Buy',async t=>{
+  const {setup,run,events,home}=fixture(t);
+  await setup();
+  const preview=['trade','preview','--symbol','xyz','--side','buy','--notional','20'];
+  for(const [kind,expected] of [['direct','passed'],['short','insufficient_buying_power'],['units','trade_estimate_unverified']]){
+    const n=events().length;
+    const {result,err}=await run(preview,'',{TEST_TICKET:'inline',TEST_INLINE:kind});
+    if (kind==='units') assert.equal(result.error.reason,expected);
+    else {
+      assert.equal(result.data.checks,expected);
+      assert.equal(result.data.estimated_total.amount,'21.00');
+      assert.equal(result.data.submitted,false);
+      assert.equal(result.data.order.symbol,'XYZ');
+    }
+    assert.doesNotMatch(err,/Type SUBMIT/);
+    assert.equal(events().slice(n).split('\n').filter(s=>s==='click').length,1);
+    assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
+  }
+});
+
+test('account capabilities reflect the selected server and only the verified Trade account',async t=>{
+  const {env,prefix,setup}=fixture(t);
+  await setup();
+  for (const mode of [[],['--trade']]) {
+    const client=new Client({name:'capabilities',version:'1'});
+    try{
+      await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp',...mode],env,stderr:'pipe'}));
+      const result=(await client.callTool({name:'sarwa_list_accounts',arguments:{}})).structuredContent;
+      const trade=result.data.accounts[0];
+      assert.equal(trade.capabilities.trading,mode.length>0);
+      assert.equal(trade.capabilities.orders,mode.length>0);
+    }finally{await client.close();}
+  }
+  const code=`
+    import assert from 'node:assert/strict';
+    import {createTradingClient,listAccounts} from 'opensarwa';
+    const client=createTradingClient();
+    const a=(await client.listAccounts()).data.accounts[0];
+    assert.equal(a.capabilities.trading,true);
+    assert.equal((await listAccounts()).data.accounts[0].capabilities.trading,false);
+  `;
+  const child=spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',code],{env});
+  assert.equal((await once(child,'close'))[0],0);
+});

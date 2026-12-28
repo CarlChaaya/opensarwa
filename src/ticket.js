@@ -37,7 +37,8 @@ function inspect({step,order,original,diagnose=false}) {
   const ticket = verb+' '+symbol;
   const ticketHeading = headings.some(v=>[ticket,ticket+' '+mode].includes(v));
   const review = headings.some(v=>/^review (?:your )?order$/i.test(v));
-  const receipt = headings.some(v=>/^order (placed|submitted|received|executed|pending|rejected)$/i.test(v));
+  const receiptTitles = headings.filter(v=>/^order (placed|submitted|received|executed|pending|rejected)$/i.test(v));
+  const receipt = receiptTitles.length>0;
   const units = (n,places=8) => {
     const [whole,part='']=n.split('.');
     return BigInt(whole+part.padEnd(places,'0'));
@@ -51,6 +52,19 @@ function inspect({step,order,original,diagnose=false}) {
   if (!['review','commit','receipt','details','cancel','cancelResult'].includes(step)) {
     if (review || receipt || final.length) return invalid;
     if (step==='orders') return match(find(root,'button,[role=tab],[role=button]').filter(el=>named(el,/^Orders$/i)));
+    if (step==='list') {
+      if (headings.filter(h=>/^Orders$/i.test(h)).length!==1) return false;
+      const orders=[],seen=new Set();
+      for (const button of buttons) {
+        const label=text(button);
+        if (!/^Order details\b/.test(label)) continue;
+        const id=/^Order details ([A-Za-z0-9][A-Za-z0-9_-]{0,79})$/.exec(label)?.[1];
+        if (!id || seen.has(id) || (button.ariaLabel && button.ariaLabel.trim()!==label) || orders.length>=500) return invalid;
+        orders.push({order_id:id});
+        seen.add(id);
+      }
+      return orders.length || headings.some(h=>/^No orders$/i.test(h)) ? {orders} : false;
+    }
     if (step==='select') {
       if (!headings.some(v=>/^Orders$/i.test(v))) return false;
       return match(buttons.filter(el=>text(el)==='Order details '+order.id));
@@ -147,7 +161,6 @@ function inspect({step,order,original,diagnose=false}) {
       if (side==='sell' && !available_shares) return missing('shares');
       const quote={price,fee,estimated_value,...(notional && {estimated_shares:shares}),
         ...(side==='buy' ? {buying_power} : {available_shares})};
-      if (step==='estimate') return {review:quote};
       // A quote is only executable when buying power covers the fee too.
       // Check the displayed fractional estimate at its quoted precision.
       const gross=units(estimated_value.amount),cost=gross+units(fee.amount);
@@ -157,8 +170,14 @@ function inspect({step,order,original,diagnose=false}) {
       const tolerance=(qty ? 0n : priceUnits*10n**BigInt(10-places))+10n**16n;
       if ((gap<0n ? -gap : gap)>tolerance ||
           ![estimated_value,fee].every(v=>/^\d+(?:\.\d{1,2})?$/.test(v.amount))) return invalid;
-      if (side==='buy' ? cost>units(buying_power.amount) :
-          (units(qty,10)>units(available_shares,10) || units(fee.amount)>=gross)) return invalid;
+      let checks='passed';
+      if (side==='buy' && cost>units(buying_power.amount)) checks='insufficient_buying_power';
+      if (side==='sell') {
+        if (units(fee.amount)>=gross) return invalid;
+        if (units(qty,10)>units(available_shares,10)) checks='insufficient_shares';
+      }
+      if (step==='estimate') return {review:{...quote,checks}};
+      if (checks!=='passed') return invalid;
       return confirm(submit[0],quote,panel,fields[0]);
     }
     if (step==='side') {
@@ -227,20 +246,28 @@ function inspect({step,order,original,diagnose=false}) {
       cancelled:'cancelled',canceled:'cancelled',expired:'expired','pending cancellation':'cancel_pending'};
     const label=value(/^(order status|status)$/i)?.toLowerCase();
     const status=Object.hasOwn(names,label) ? names[label] : null;
+    // A status and an explicit fill must describe the same order state.
+    // Do not infer a share count from a dollar order or an absent field.
+    const filled=value(/^(filled quantity|filled shares)$/i);
+    const filled_qty=filled===null ? null : number(filled);
+    if (filled_qty!==null) {
+      const done=units(filled_qty), requested=size===null ? null : units(number(size));
+      if (done===0n && ['partially_filled','filled'].includes(status)) return invalid;
+      if (done>0n && status==='rejected') return invalid;
+      if (requested!==null && (done>requested || (done===requested)!==(status==='filled'))) return invalid;
+    }
     if (order.id) {
       if (!headings.some(v=>/^Order details$/i.test(v))) return false;
       if (orderId!==order.id || !status || !/^(market|limit) (buy|sell)$/.test(type) ||
           !ticker || !/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(ticker) || (size===null)===(amount===null)) return invalid;
       const [kind,direction]=type.split(' ');
-      const filled=value(/^(filled quantity|filled shares)$/i);
       const average=value(/^(average fill price|average execution price)$/i);
       const details={order_id:orderId,status,symbol:ticker,type:kind,side:direction,
         qty:size===null ? null : number(size),notional:amount===null ? null : number(amount,true),
         limit_price:price===null ? null : number(price,true),
-        filled_qty:filled===null ? null : number(filled),
+        filled_qty,
         average_fill_price:average===null ? null : usd(number(average,true))};
-      if ((kind==='limit')!==(price!==null) || units(details.qty ?? details.notional)===0n ||
-          (details.qty && details.filled_qty && units(details.filled_qty)>units(details.qty))) return invalid;
+      if ((kind==='limit')!==(price!==null) || units(details.qty ?? details.notional)===0n) return invalid;
       const active=['pending','submitted','accepted','partially_filled'].includes(status);
       if (step==='cancelResult') return active ? false : {order_id:orderId,status};
       if (step==='details' && !order.cancel) return {review:details};
@@ -251,7 +278,9 @@ function inspect({step,order,original,diagnose=false}) {
         (qty ? amount!==null || units(number(size))!==units(qty) : size!==null || units(number(amount,true))!==units(notional)) ||
         (limit ? units(number(price,true))!==units(limit_price) : price!==null)) return invalid;
     if (step==='receipt') {
-      if (!orderId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(orderId) || !status) return invalid;
+      if (!orderId || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(orderId) || !status || receiptTitles.length!==1) return invalid;
+      const stated={executed:'filled',rejected:'rejected',pending:'pending'}[receiptTitles[0].slice(6).toLowerCase()];
+      if (stated && status!==stated) return invalid;
       return {order_id:orderId,status};
     }
     if (!review || receipt || orderId!==null || final.length!==1 || !visible(final[0]) ||
@@ -304,7 +333,15 @@ export async function reviewTicket(page, order, previewOnly=false) {
   }
   try {
     let inline=false;
-    if (order.id) {
+    if (order.list) {
+      await act('orders');
+      const view=await wait('list');
+      try {
+        const {orders}=await view.jsonValue();
+        if (!orders) throw new Blocked('order_unverified');
+        return {orders};
+      } finally {await view.dispose();}
+    } else if (order.id) {
       await act('orders');
       await act('select');
     } else {

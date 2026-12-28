@@ -36,6 +36,13 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(readme.includes('opensarwa cash'));
   assert.ok(readme.includes('trade preview SYMBOL --side buy --notional'));
   assert.ok(readme.includes('sarwa_get_cash'));
+  for (const publicName of ['opensarwa portfolio','getPortfolio','sarwa_get_portfolio','--activity-limit',
+    'trade list','listOrders','sarwa_list_orders','trade get --account ACCOUNT_ID --client-order-id','estimated_total']) {
+    assert.ok(readme.includes(publicName),publicName);
+  }
+  assert.ok(readme.includes('npm run benchmark'));
+  assert.ok(pkg.scripts.benchmark);
+  assert.doesNotMatch(readme,/reuse one validated response/);
   const trading=readme.split('## Supervised trading')[1].split('## Paper trading')[0];
   assert.ok(trading.includes('opensarwa trade submit SYMBOL'));
   assert.ok(trading.includes('order_uncertain'));

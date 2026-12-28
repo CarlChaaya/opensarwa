@@ -187,27 +187,38 @@ function resource(route) {
   return route.fallback();
 }
 
-// Prefer the app's own navigation after checking the approved inventory.
-// Never follow a supplied href, a form control or a button inside a ticket.
-async function openTrade(page) {
-  const nav = page.getByRole('button',{name:'Trade',exact:true});
-  if (await nav.count()!==1) return openPage(page,tradeURL,'commit');
+// Restrict in-app navigation to named tabs and menus. Never submit forms,
+// use a site-provided href or guess at the next destination.
+async function openSection(page,history=false) {
+  const url=history ? tradeURL+'/transactions' : tradeURL;
+  const name=history ? 'Transactions' : 'Trade';
+  const nav=page.getByRole('button',{name,exact:true}).or(page.getByRole('tab',{name,exact:true}));
+  if (await nav.count()!==1) return openPage(page,url,'commit');
   const control=await nav.elementHandle({timeout:3000});
   try {
-    const valid=await control.evaluate(el=>{
-      if (!location.pathname.startsWith('/home') || el.closest('form,a,dialog,[role=dialog],[inert]') ||
-          el.form || el.querySelector('input,textarea,select,a,button,[role=button]') ||
-          el.innerText.trim()!=='Trade') return false;
-      if (el.closest('nav,[role=navigation]')) return true;
-      // Some app menus group the Home and Trade buttons without a nav role.
-      const peers=el.parentElement.querySelectorAll(':scope > button,:scope > [role=button]');
-      return [...peers].some(peer=>peer.innerText.trim()==='Home' && peer.checkVisibility() &&
-        !peer.closest('[aria-hidden=true],[hidden]'));
-    });
-    if (!valid) return openPage(page,tradeURL,'commit');
+    const valid=await control.evaluate((el,{name,history})=>{
+      const path=location.pathname;
+      if (location.origin!=='https://www.sarwa.co' ||
+          (history ? !['/trade','/trade/cash-breakdown'].includes(path) : !/^\/home(?:\/|$)/.test(path)) ||
+          el.closest('form,a,dialog,[role=dialog],[inert]') || el.form ||
+          el.querySelector('input,textarea,select,a,button,[role=button]') ||
+          el.innerText.trim()!==name) return false;
+      if (el.closest('nav,[role=navigation],[role=tablist]')) return true;
+      if (history) return false;
+      // The Home and Trade menu entries can each have a presentation wrapper.
+      let group=el.parentElement;
+      for (let depth=0; depth<3 && group && group!==document.body; depth++,group=group.parentElement) {
+        const peers=[...group.querySelectorAll('button,[role=button],[role=tab]')];
+        if (peers.length>10 || group.querySelector('form,input,[role=dialog]')) break;
+        if (peers.some(peer=>peer.innerText.trim()==='Home' && peer.checkVisibility() &&
+          !peer.closest('[aria-hidden=true],[hidden],a,[inert]'))) return true;
+      }
+      return false;
+    },{name,history});
+    if (!valid) return openPage(page,url,'commit');
     await control.click({timeout:3000});
   } finally {await control.dispose();}
-  await page.waitForURL(tradeURL,{timeout:10000,waitUntil:'commit'});
+  await page.waitForURL(url,{timeout:10000,waitUntil:'commit'});
 }
 
 export async function macApproval(stage, signal, products = []) {
@@ -400,7 +411,7 @@ export async function withTradeSession(account, task) {
         if (frame===page.mainFrame()) blocked=true;
         return route.abort();
       });
-      await openTrade(page);
+      await openSection(page);
       function validate() {
         const current=approval();
         if (!current || Object.keys(state).some(k=>current[k]!==state[k])) throw new Blocked('permission_required');
@@ -494,6 +505,9 @@ export async function verify(guided = false, saved = false) {
 
 async function readApproved(page,state,scope,alias,progress,checkpoint) {
   const verifying = scope === 'verify';
+  const portfolio = scope==='portfolio' || scope==='portfolio_activity';
+  const positions = scope==='positions' || portfolio || verifying;
+  const history = scope==='activity' || scope==='portfolio_activity' || scope==='snapshot' || verifying;
   const started=performance.now();
   const remaining=()=>Math.max(1000,Math.min(45000,88000-Math.ceil(performance.now()-started)));
   const home = new URL(state.address).pathname==='/home';
@@ -505,18 +519,21 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     pending = address;
     // Home has its own readiness check. A deferred script can delay
     // DOMContentLoaded even after all approved cards and totals are visible.
-    const waitForContent=(home && address===state.address) || address===tradeURL+'/transactions';
+    const waitForContent=home && address===state.address;
     await openPage(page, address, waitForContent ? 'commit' : 'domcontentloaded');
     if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
   }
-  async function tradeView(account) {
+  async function section(history=false) {
     if (rejected) throw new Blocked(rejected);
-    pending=tradeURL;
-    try { await openTrade(page); }
+    pending=history ? tradeURL+'/transactions' : tradeURL;
+    try { await openSection(page,history); }
     finally { pending=undefined; }
     if (rejected) throw new Blocked(rejected);
+  }
+  async function tradeView(account) {
+    await section();
     const holdings=await readTrade(page, remaining(), scope==='details' || scope==='cash',
-      scope==='positions' || verifying ? account.balance : undefined);
+      positions ? account.balance : undefined);
     if (account.rechecked && (!holdings?.cash || !holdings.positions?.length)) return;
     if (holdings?.cash) account.cash=holdings.cash;
     if (holdings?.positions?.length) account.positions=holdings.positions;
@@ -524,6 +541,16 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       account.homeBalance=account.balance;
       account.balance=holdings.tradeBalance;
       account.valuation_time=null;
+    }
+    if ((scope==='cash' || portfolio) && holdings?.cash) {
+      // Keep the breakdown tied to this exact holdings observation. If
+      // refreshing it fails, the prior limits no longer describe this read.
+      for (const key of ['available_to_withdraw','equities_buying_power','crypto_buying_power','held_for_orders']) {
+        account[key]=null;
+      }
+      pending=tradeURL+'/cash-breakdown';
+      try { Object.assign(account,await openCashBreakdown(page,account.cash)); }
+      finally { pending=undefined; }
     }
   }
   const guard = route => {
@@ -545,7 +572,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
   try {
     progress?.('Checking approved accounts on Home.');
     await visit(state.address);
-    const selectTable = alias && (scope === 'positions' || scope === 'activity');
+    const selectTable = alias && (positions || scope === 'activity');
     let result = await readDashboard(page, state.address, state.key, home ? 65000 : undefined,
       selectTable ? 'accounts' : scope==='cash' ? 'details' : scope);
     if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
@@ -564,6 +591,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       result.accounts = [result.accounts[target]];
     }
     if (scope === 'accounts') return result;
+    if (scope === 'details') result.tradeCount=tradeCount;
     if (!result.inventory.home_balance_reconciled) return result;
     const investments = result.accounts.filter(a => a.product === 'Invest');
     for (const [i, account] of investments.entries()) {
@@ -574,7 +602,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       }
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
-      await readPortfolio(page, account, state.key, scope==='cash' ? 'positions' : scope, view => inventory(view) === state.inventory, progress);
+      await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope, view => inventory(view) === state.inventory, progress);
       if (scope !== 'snapshot') account.source = 'invest';
     }
     const trades = result.accounts.filter(a => a.product === 'Trade');
@@ -585,24 +613,19 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
         await tradeView(account);
-        if (scope==='cash' && account.cash) {
-          pending=tradeURL+'/cash-breakdown';
-          try { Object.assign(account,await openCashBreakdown(page,account.cash)); }
-          finally { pending=undefined; }
-        }
       }
-      if (scope === 'activity' || scope === 'snapshot' || verifying) {
+      if (history) {
         checkpoint?.(result,'activity');
         if (verifying) progress?.('Checking recent activity.');
         progress?.('Checking Trade activity.');
-        await visit('https://www.sarwa.co/trade/transactions');
+        await section(true);
         const report = await readActivity(page, remaining(), true);
         if (report?.rows?.length) account.activity = report.rows;
-        if (scope === 'activity' || verifying) account.activityReport = report;
+        if (scope !== 'snapshot') account.activityReport = report;
       }
     }
     // Do not substitute a Home value for a contradictory same-screen total.
-    if (scope === 'positions' || verifying) {
+    if (positions) {
       const mismatches = result.accounts.filter(a => !a.homeBalance && reconcilePositions(a,true) === false);
       if (mismatches.length) {
         checkpoint?.(result,'balance_recheck');
@@ -612,12 +635,20 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
           throw new Blocked('inventory_changed');
         }
-        for (const account of mismatches) {
+        if (portfolio) {
+          result.overall_balance=fresh.overall_balance;
+          result.retrieved_at=fresh.retrieved_at;
+        }
+        for (const account of portfolio ? result.accounts : mismatches) {
           const latest = fresh.accounts.find(a => a.alias === account.alias);
+          if (account.homeBalance) {
+            account.homeBalance=latest.balance;
+            continue;
+          }
           account.balanceChanged = latest.balance.amount !== account.balance.amount;
           account.balance = latest.balance;
           account.valuation_time = latest.valuation_time;
-          account.rechecked = true;
+          account.rechecked = mismatches.includes(account) || account.balanceChanged;
           // A moving market can make both Home observations stale relative
           // to the rows. Refresh the whole panel once within the read budget.
           if (account.source==='trade' && account.balanceChanged &&

@@ -24,6 +24,8 @@ export const explanations = {
   trade_declined: 'The local operator declined or did not approve the exact order.',
   order_uncertain: 'An order may have been sent. Do not retry with another ID. Check Orders in Sarwa before taking any further action.',
   invalid_order_record: 'The local order record is unreadable. Check Orders in Sarwa. Do not submit again.',
+  order_reference_unknown: 'No matching local receipt for this account and client order ID. Check Orders in Sarwa using the broker ID. A missing receipt does not prove the order failed.',
+  order_reference_conflict: 'The broker details differ from the recorded instruction. Verify the order in Sarwa. Do not resubmit.',
   trade_terminal_required: 'Use a private interactive terminal for a real trade, or the dedicated trade MCP mode with local Mac confirmation.',
   unsupported_view: 'No verified dashboard reader exists for this operation.',
   invalid_paper_book: 'Cannot replay the simulation. Check the local paper book.',

@@ -291,6 +291,7 @@ async function fixture(context,options) {
         </script>`;
       } else if (process.env.TEST_TICKET) {
         views['/trade']=orderPage;
+        if (process.env.TEST_TICKET==='duplicate-order') views['/trade']=orderPage.replaceAll('venue-1234','venue-123');
         if (process.env.TEST_TICKET==='lost') views['/trade']=orderPage.replaceAll("pair('Order ID','venue-123')","pair('Order ID','')");
         if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
       }
@@ -318,6 +319,10 @@ async function fixture(context,options) {
         if (timing.startsWith('moving') && overviews>1) views['/home']=views['/home'].replaceAll('$51.00','$53.00');
         const cash=overviews>1 && timing==='moving' ? '3.00' : '2.00';
         views['/trade']=views['/trade'].replace('1.00 USD',cash+' USD');
+        if (process.env.TEST_CASH_SPA==='vary') {
+          views['/trade']=views['/trade'].replace('<h2>$1.00</h2>','<h2>$'+cash+'</h2>')
+            .replace('$0.75',overviews>1?'$2.75':'$1.75');
+        }
         if (!timing.startsWith('moving')) {
           const total='<div><span>Portfolio value</span><h2>'+(timing==='conflict'?'$49.00':'$52.00')+'</h2></div>';
           views['/trade']='<div hidden>'+total+'</div>'+total.repeat(timing==='ambiguous'?2:1)+views['/trade'];
@@ -340,7 +345,13 @@ async function fixture(context,options) {
         views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
       }
-      if (process.env.TEST_TICKET==='navigation' || process.env.TEST_TRADE_NAV) {
+      if (process.env.TEST_TRADE_NAV==='nested') {
+        const dashboard=views['/trade']+'<div role="tablist"><button role="tab" id="history">Transactions</button></div>';
+        views['/home']+='<div><div><button>Home</button></div><div><button id="trade">Trade</button></div></div><script>'+
+          'document.querySelector("#trade").onclick=()=>{history.pushState(null,"","/trade");document.body.innerHTML='+
+          JSON.stringify(dashboard)+';document.querySelector("#history").onclick=()=>{history.pushState(null,"","/trade/transactions");document.body.innerHTML='+
+          JSON.stringify(views['/trade/transactions'])+'}}</script>';
+      } else if (process.env.TEST_TICKET==='navigation' || ['1','menu'].includes(process.env.TEST_TRADE_NAV)) {
         const trade=views['/trade'];
         views['/home']+='<nav><button id="trade">Trade</button></nav><script>'+
           'document.querySelector("#trade").onclick=()=>{history.pushState(null,"","/trade");'+
@@ -352,6 +363,10 @@ async function fixture(context,options) {
             '<div><div role="button">Home</div><div role="button" id="trade">Trade</div></div>');
         }
         views['/trade']='<div role="alert">Trade cannot be opened from a bookmark</div>';
+      }
+      if (process.env.TEST_TRADE_NAV==='decoy') {
+        views['/home']+='<form><nav><button>Home</button><button>Trade</button></nav></form>';
+        views['/trade']+='<form><button role="tab">Transactions</button></form>';
       }
       if (process.env.TEST_ASSETS && options.headless) {
         for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';

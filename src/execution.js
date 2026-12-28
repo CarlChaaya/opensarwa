@@ -11,7 +11,8 @@ import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
 
-const params=order.safeExtend({account:id}).refine(o=>o.side!=='sell' || !!o.qty,'Sell by share quantity.');
+const params=order.safeExtend({account:id,symbol:z.string().regex(/^[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?$/).toUpperCase()})
+  .refine(o=>o.side!=='sell' || !!o.qty,'Sell by share quantity.');
 const clientId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
 const receipt=z.strictObject({
   order_id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
@@ -24,8 +25,34 @@ const details=receipt.extend({
   filled_qty:decimal.nullable(),average_fill_price:money.nullable()
 });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const record=z.strictObject({fingerprint:z.string().regex(/^[a-f0-9]{64}$/),receipt:receipt.nullable()});
+const hash=z.string().regex(/^[a-f0-9]{64}$/);
+const record=z.strictObject({fingerprint:hash,owner:hash.optional(),terms:hash.optional(),receipt:receipt.nullable()});
 const source=z.literal('sarwa_trade');
+const directory=join(homedir(),'.opensarwa-orders');
+const referenceFile=reference=>join(directory,digest(reference)+'.json');
+
+function savedRecord(file) {
+  if (!exists(directory,true) || !exists(file)) return null;
+  try { return record.parse(JSON.parse(readFileSync(file,'utf8'))); }
+  catch { throw new Blocked('invalid_order_record'); }
+}
+
+// Compare the original terms with the broker's current detail view without
+// storing symbols, quantities, client references or account IDs in plaintext.
+function terms(order) {
+  const normalized=n=>n?.includes('.') ? n.replace(/0+$/,'').replace(/\.$/,'') : n;
+  return digest([order.symbol,order.side,order.type,...[order.qty,order.notional,order.limit_price].map(normalized)]);
+}
+
+function estimatedTotal(side,review) {
+  const units=s=>{
+    const [whole,part='']=s.split('.');
+    return BigInt(whole+part.padEnd(8,'0'));
+  };
+  const total=units(review.estimated_value.amount)+(side==='buy' ? 1n : -1n)*units(review.fee.amount);
+  const raw=total.toString().padStart(9,'0');
+  return {amount:raw.slice(0,-8)+'.'+raw.slice(-8).replace(/0+$/,'').padEnd(2,'0'),currency:'USD'};
+}
 
 function summary(o,r) {
   if (o.id) return [
@@ -37,15 +64,10 @@ function summary(o,r) {
   const size=o.qty ? o.qty+' shares' : o.notional+' USD';
   const quoted=[];
   if (r.price) {
-    const cents=s=>{
-      const [whole,part='']=s.split('.');
-      return BigInt(whole+part.padEnd(2,'0'));
-    };
     const buying=o.side==='buy';
-    const total=cents(r.estimated_value.amount)+(buying ? 1n : -1n)*cents(r.fee.amount);
     quoted.push('Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
       (buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
-        (total/100n)+'.'+String(total%100n).padStart(2,'0')+' USD',
+        estimatedTotal(o.side,r).amount+' USD',
       'The '+(buying ? 'Buy' : 'Sell')+' button may place this order immediately.');
   }
   return [
@@ -88,12 +110,9 @@ async function submit(args,guided) {
   let dispatched=false;
   try {
     return await withTradeSession(account,async open=>{
-      const dir=join(homedir(),'.opensarwa-orders');
-      const file=join(dir,digest(id ? ['cancel',id] : client_order_id)+'.json');
-      if (exists(dir,true) && exists(file)) {
-        let saved;
-        try { saved=record.parse(JSON.parse(readFileSync(file,'utf8'))); }
-        catch { throw new Blocked('invalid_order_record'); }
+      const file=referenceFile(id ? ['cancel',id] : client_order_id);
+      const saved=savedRecord(file);
+      if (saved) {
         if (saved.fingerprint!==fingerprint) throw new Blocked('order_conflict');
         if (!saved.receipt) throw new Blocked('order_uncertain');
         return output(saved.receipt,true);
@@ -104,9 +123,10 @@ async function submit(args,guided) {
         validate();
         await confirm(guided,id ? 'trade-cancel':'trade-submit',summary(args,ticket.review),id ? 'CANCEL '+id:'SUBMIT '+args.symbol);
         validate();
-        if (!exists(dir,true)) mkdirSync(dir,{mode:0o700});
+        if (!exists(directory,true)) mkdirSync(directory,{mode:0o700});
         if (exists(file)) throw new Blocked('order_conflict');
-        writeFileSync(file,JSON.stringify({fingerprint,receipt:null}),{...privateFile,flush:true});
+        const reservation={fingerprint,...(!id && {owner:digest([account,client_order_id]),terms:terms(args)})};
+        writeFileSync(file,JSON.stringify({...reservation,receipt:null}),{...privateFile,flush:true});
         dispatched=true;
         const result=receipt.parse(await ticket.submit(async review=>{
           validate();
@@ -124,7 +144,7 @@ async function submit(args,guided) {
           }
           throw error;
         }));
-        atomicWrite(file,{fingerprint,receipt:result});
+        atomicWrite(file,{...reservation,receipt:result});
         return output(result,false);
       });
     });
@@ -139,30 +159,53 @@ export function tradeOperations(guided=false) {
     command:'trade preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
     description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. The single Trade account is selected automatically. Never submits.',
-    data:z.strictObject({source,order:params,estimated_value:money,fee:money,estimated_shares:decimal.optional(),
+    data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,fee:money,estimated_shares:decimal.optional(),
+      checks:z.enum(['passed','insufficient_buying_power','insufficient_shares']),
       buying_power:money.optional(),available_shares:decimal.optional(),price:money.optional(),submitted:z.literal(false)}),
     execute:args=>withTradeSession(args.account,open=>open(async (page,validate,account)=>{
       const {review}=await reviewTicket(page,args,true);
       validate();
-      return {source:'sarwa_trade',order:{...args,account},...review,submitted:false};
+      return {source:'sarwa_trade',order:{...args,account},...review,checks:review.checks ?? 'passed',
+        estimated_total:estimatedTotal(args.side,review),submitted:false};
     }))
   });
   const place=operation({
     command:'trade submit',name:'sarwa_submit_order',partial:false,
     description:'Request a real Trade order with separate local operator confirmation. Use a unique client_order_id. A receipt is not a fill. Never retry an uncertain order under a new ID.',
-    params:params.safeExtend({client_order_id:clientId}),
+    params:params.safeExtend({client_order_id:clientId,type:order.shape.type.default('market')}),
     data:receipt.extend({source,account:id,client_order_id:clientId,submitted:z.boolean(),replayed:z.boolean()}),
     execute:args=>submit(args,guided)
   });
-  const get=operation({
-    command:'trade get',name:'sarwa_get_order',partial:false,params:lookup,
-    description:'Check the current Trade order status by the exact Sarwa order ID. Missing fill fields are unknown.',
-    data:details.extend({account:id,source}),
-    execute:args=>withTradeSession(args.account,open=>open(async (page,validate)=>{
-      const {review}=await reviewTicket(page,args);
+  const list=operation({
+    command:'trade list',name:'sarwa_list_orders',params:input({account:id}),
+    description:'List only order IDs visible on the Trade Orders screen. Use get_order for details. Never infer all orders, fills or matches from this list.',
+    data:z.strictObject({account:id,source,complete:z.literal(false),orders:z.array(receipt.pick({order_id:true})).max(500)}),
+    execute:({account})=>withTradeSession(account,open=>open(async (page,validate)=>{
+      const {orders}=await reviewTicket(page,{list:true},true);
       validate();
-      return {source:'sarwa_trade',account:args.account,...review};
+      return {source:'sarwa_trade',account,complete:false,orders};
     }))
+  });
+  const get=operation({
+    command:'trade get',name:'sarwa_get_order',partial:false,
+    params:input({account:id,id:receipt.shape.order_id.optional(),client_order_id:clientId.optional()})
+      .refine(o=>!!o.id!==!!o.client_order_id,'Choose exactly one order ID or client order ID.'),
+    description:'Get fresh order status and fill details. Choose exactly one Sarwa ID or a local client_order_id from a confirmed submission. Never resubmits.',
+    data:details.extend({account:id,source,client_order_id:clientId.optional()}),
+    execute:({account,id,client_order_id})=>withTradeSession(account,open=>{
+      const saved=client_order_id && savedRecord(referenceFile(client_order_id));
+      if (client_order_id) {
+        if (saved?.owner!==digest([account,client_order_id])) throw new Blocked('order_reference_unknown');
+        if (!saved.receipt) throw new Blocked('order_uncertain');
+        id=saved.receipt.order_id;
+      }
+      return open(async (page,validate)=>{
+        const {review}=await reviewTicket(page,{id});
+        validate();
+        if (saved && terms(review)!==saved.terms) throw new Blocked('order_reference_conflict');
+        return {source:'sarwa_trade',account,...review,...(client_order_id && {client_order_id})};
+      });
+    })
   });
   const cancel=operation({
     command:'trade cancel',name:'sarwa_cancel_order',partial:false,params:lookup,
@@ -171,7 +214,7 @@ export function tradeOperations(guided=false) {
     execute:args=>submit(args,guided)
   });
   return [{...preview,method:'previewOrder'},{...place,method:'submitOrder',write:true},
-    {...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true}];
+    {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true}];
 }
 
 export function createTradingClient() {

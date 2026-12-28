@@ -55,6 +55,24 @@ test('a busy Trade panel can take more than one poll to finish rendering', async
   assert.deepEqual(visits, [address]);
 });
 
+test('a Trade total above an explicit holdings heading must be unique and in the same main panel',async()=>{
+  const label='<div><span>Portfolio value</span><h2>$1,249.23 USD</h2></div>';
+  async function check(above,before='') {
+    await page.setContent(before+'<main>'+above+heading+row+'<h3>Start Trading</h3></main>');
+    return readTrade(page,renderTimeout,false,usd('1249.23'));
+  }
+  const view=await check(label);
+  assert.deepEqual(view.tradeBalance,usd('1249.23'));
+  assert.equal(view.positions.length,1);
+  assert.equal((await check(label+label)).tradeBalance,undefined);
+  assert.equal((await check('',label)).tradeBalance,undefined);
+  assert.equal((await check('<aside>'+label+'</aside>')).tradeBalance,undefined);
+  assert.equal((await check(label.replace('USD','AED'))).tradeBalance,undefined);
+  assert.equal((await check(label+'<h3>Your Holdings</h3>')).tradeBalance,undefined);
+  await page.setContent('<div role="main">'+label+heading+row+'<h3>Start Trading</h3></div>');
+  assert.deepEqual((await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance,usd('1249.23'));
+});
+
 test('ambiguous, malformed or mismatched rows never produce guessed positions or free text', async () => {
   for (const markup of [
     row + row, row + '<button>Buy</button>', row.replace('XYZ</span>', 'PRIVATE TEXT</span>'),

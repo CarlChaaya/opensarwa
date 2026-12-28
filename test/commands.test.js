@@ -864,3 +864,164 @@ test('deferred scripts in Trade and transactions do not stall verified rendered 
     assert.equal(result.checks[0].activity,'visible');
   } finally {await command(['disconnect']);}
 });
+
+test('alternating agent questions reuse results, refresh and revocation clear every entry',async()=>{
+  const log=join(home,'mixed-cache');
+  const fixture={TEST_PAGE:'cards',TEST_CASH_SPA:'1',TEST_LOG:log};
+  await command(['login'],fixture);
+  const client=new Client({name:'mixed-cache',version:'1'});
+  const invoke=async(name,args={})=>(await client.callTool({name:'sarwa_'+name,arguments:args})).structuredContent;
+  const homes=()=>readFileSync(log,'utf8').split('\n').filter(s=>s==='/home').length;
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...fixture}}));
+    const first=await invoke('list_accounts');
+    await invoke('get_cash');
+    assert.equal((await invoke('list_accounts')).data.freshness.cached,true);
+    assert.equal((await invoke('get_cash')).data.freshness.cached,true);
+    assert.equal(homes(),2);
+    assert.equal((await invoke('get_cash',{account:first.data.accounts[0].id})).data.freshness.cached,false);
+    assert.equal((await invoke('list_accounts',{refresh:true})).data.freshness.cached,false);
+    assert.equal((await invoke('get_cash')).data.freshness.cached,false);
+    assert.equal(homes(),5);
+    await command(['disconnect']);
+    assert.equal((await invoke('list_accounts')).error.reason,'permission_required');
+  } finally {await client.close(); await command(['disconnect']);}
+});
+
+test('a slow successful read gets the full reuse window after completion, without prolonging stale results',async()=>{
+  const fixture={TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  const script=`
+    import assert from 'node:assert/strict';
+    import {createReader} from './src/reader.js';
+    import {accounts} from './src/accounts.js';
+    const reader=createReader();
+    const real=performance.now.bind(performance);
+    let elapsed=0,loads=0;
+    Object.defineProperty(performance,'now',{value:()=>real()+elapsed});
+    const read=()=>accounts.call({}, {request:(key,refresh,perform)=>reader.request(key,refresh,async once=>{
+      loads++; elapsed+=11000;
+      return perform(once);
+    })});
+    try {
+      const a=await read(),b=await read();
+      assert.equal(b.data.freshness.cached,true);
+      assert.equal(a.data.retrieved_at,b.data.retrieved_at);
+      assert.equal(loads,1);
+      elapsed+=11000;
+      assert.equal((await read()).data.freshness.cached,false);
+      assert.equal(loads,2);
+    } finally {await reader.close();}
+  `;
+  try {
+    const child=spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',script],{env:{...env,...fixture},timeout:15000});
+    let err='';child.stderr.on('data',s=>err+=s);
+    assert.equal((await once(child,'close'))[0],0,err);
+  } finally {await command(['disconnect']);}
+});
+
+test('one portfolio request combines cash and reconciled positions without reading history by default',async()=>{
+  const log=join(home,'unified');
+  const fixture={TEST_PAGE:'combined',TEST_LOG:log,TEST_CASH_SPA:'1'};
+  await command(['login'],fixture);
+  try {
+    const result=await command(['portfolio'],fixture);
+    assert.equal(result.status,'partial');
+    const p=result.data;
+    assert.equal(p.overall_balance.amount,'301.00');
+    assert.equal(p.visible_cash_total.amount,'26.00');
+    const trade=p.accounts.find(a=>a.type==='trade');
+    assert.equal(trade.positions[0].symbol,'XYZ');
+    assert.equal(trade.equities_buying_power.amount,'0.75');
+    assert.equal(p.accounts.every(a=>a.positions_reconciled===true),true);
+    assert.equal(p.accounts.some(a=>'activity' in a),false);
+    assert.match(table(p),/Visible cash/);
+    assert.match(table(p),/XYZ/);
+    assert.doesNotMatch(table(p),/\[object Object\]/);
+    assert.equal(readFileSync(log,'utf8').split('\n').filter(s=>s==='/home').length,1);
+    assert.doesNotMatch(readFileSync(log,'utf8'),/transactions/);
+    const scoped=await command(['portfolio','--account',trade.id,'--activity-limit','1'],fixture);
+    assert.equal(scoped.data.overall_balance,null);
+    assert.equal(scoped.data.accounts.length,1);
+    assert.equal(scoped.data.visible_cash_total.amount,'1.00');
+    assert.equal(scoped.data.accounts[0].activity.length,1);
+    assert.equal(scoped.data.accounts[0].activity_coverage.complete,false);
+    assert.equal((await command(['portfolio','--activity-limit','101'],fixture)).error.reason,'invalid_arguments');
+    assert.equal((await command(['portfolio','--account','0000000000000000'],fixture)).error.reason,'account_not_found');
+    assert.equal((await command(['portfolio'],{...fixture,TEST_PAGE:'cards'})).error.reason,'inventory_changed');
+  } finally {await command(['disconnect']);}
+});
+
+test('portfolio answers project only the requested data across MCP reads without a second dashboard visit',async()=>{
+  const log=join(home,'portfolio-mcp');
+  const fixture={TEST_PAGE:'cards',TEST_LOG:log,TEST_CASH_SPA:'1'};
+  await command(['login'],fixture);
+  const client=new Client({name:'portfolio-client',version:'1'});
+  const invoke=async(name,args={})=>(await client.callTool({name:'sarwa_'+name,arguments:args})).structuredContent;
+  try {
+    const config=await command(['config','claude','--read']);
+    const [server]=Object.values(config.mcpServers);
+    assert.ok(server.args.at(-1).includes('sarwa_get_portfolio'));
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,...server.args.slice(1)],env:{...env,...fixture}}));
+    const p=await invoke('get_portfolio',{activity_limit:1});
+    assert.equal(p.data.accounts[0].activity.length,1);
+    const cash=await invoke('get_cash');
+    const pos=await invoke('list_positions');
+    assert.equal(cash.data.freshness.cached,true);
+    assert.equal(pos.data.freshness.cached,true);
+    assert.equal(cash.data.retrieved_at,p.data.retrieved_at);
+    assert.equal(pos.data.retrieved_at,p.data.retrieved_at);
+    assert.equal(cash.data.accounts[0].positions,undefined);
+    assert.equal(pos.data.accounts[0].activity,undefined);
+    assert.equal(pos.data.accounts[0].equities_buying_power,undefined);
+    assert.equal(readFileSync(log,'utf8').split('\n').filter(s=>s==='/home').length,1);
+    assert.equal((await invoke('list_positions',{refresh:true})).data.freshness.cached,false);
+    assert.equal((await invoke('get_cash')).data.freshness.cached,false);
+  } finally {await client.close();await command(['disconnect']);}
+});
+
+test('portfolio with embedded rows honors the selected account and preserves repeated events',async()=>{
+  await command(['login']);
+  try{
+    const id=(await command(['accounts','list'])).data.accounts[0].id;
+    const p=await command(['portfolio','--activity-limit','2','--account',id],{TEST_PAGE:'mixed'});
+    assert.equal(p.data.accounts.length,1);
+    assert.equal(p.data.accounts[0].positions[0].quantity,'0.000123400');
+    assert.equal(p.data.accounts[0].activity_coverage.ambiguous,2);
+    assert.equal(p.data.accounts[0].activity_coverage.unsupported,1);
+    assert.equal(p.data.accounts[0].activity.length,2);
+    assert.equal(p.data.overall_balance,null);
+    assert.equal(p.data.visible_cash_total,null);
+  }finally{await command(['disconnect']);}
+});
+
+test('verified in-app tabs serve holdings and activity from one load and ignore form lookalikes',async()=>{
+  await command(['login'],{TEST_PAGE:'cards'});
+  try {
+    for (const mode of ['nested','decoy']) {
+      const visits=join(home,'nav-'+mode);
+      const checked=await command(['verify','--saved'],{TEST_PAGE:'cards',TEST_TRADE_NAV:mode,TEST_LOG:visits});
+      assert.equal(checked.status,'checked');
+      assert.equal(checked.checks[0].activity,'visible');
+      assert.equal(checked.checks[0].positions,'matched');
+      assert.equal(readFileSync(visits,'utf8'),mode==='nested'?'/home\nclick\nclick\n':'/home\n/trade\n/trade/transactions\n');
+    }
+  }finally{await command(['disconnect']);}
+});
+
+test('a portfolio refresh cannot mix a new cash amount with an older limit or Home total',async()=>{
+  const visits=join(home,'refresh-limits');
+  const fixture={TEST_PAGE:'cards',TEST_TIMING:'moving',TEST_CASH_SPA:'vary',TEST_LOG:visits};
+  await command(['login'],fixture);
+  try {
+    const result=await command(['portfolio'],fixture);
+    assert.equal(result.status,'partial');
+    const a=result.data.accounts[0];
+    assert.equal(a.reconciliation,'matched_after_refresh');
+    assert.equal(a.cash.amount,'3.00');
+    assert.equal(a.equities_buying_power.amount,'2.75');
+    assert.equal(result.data.overall_balance.amount,'53.00');
+    assert.equal(result.data.overall_balance.amount,a.balance.amount);
+    assert.equal(readFileSync(visits,'utf8'),'/home\n/trade\nclick\n/home\n/trade\nclick\n');
+  }finally{await command(['disconnect']);}
+});

@@ -123,3 +123,44 @@ test('an exception after a confirmation cannot be reported as a safe pre-submit 
   await assert.rejects(ticket.submit(),{message:'order_uncertain'});
   assert.equal(await clicks(),1);
 });
+
+test('a conflicting receipt stays uncertain after one dispatch',async ()=>{
+  for (const title of ['Order Rejected','Order Executed']) {
+    await start();
+    const ticket=await reviewTicket(page,request);
+    await page.evaluate(title=>{
+      document.querySelector('#place').addEventListener('click',()=>{
+        document.querySelector('main h1').textContent=title;
+      });
+    },title);
+    await assert.rejects(ticket.submit(),{message:'order_uncertain'});
+    assert.equal(await clicks(),1);
+  }
+});
+
+test('inconsistent fill quantities block lookup and cancellation without rejecting a genuine full fill',async ()=>{
+  async function details(status,qty) {
+    await start();
+    await page.evaluate(([status,qty])=>{
+      const onClick=e=>{
+        if (e.target.id!=='open') return;
+        document.removeEventListener('click',onClick);
+        for (const label of document.querySelectorAll('main div span:first-child')) {
+          if (label.textContent==='Order status') label.nextElementSibling.textContent=status;
+          if (label.textContent==='Filled quantity') label.nextElementSibling.textContent=qty;
+        }
+      };
+      document.addEventListener('click',onClick);
+    },[status,qty]);
+  }
+  for (const [status,qty,cancel] of [['Filled','0.5',false],['Rejected','0.5',false],
+      ['Partially filled','2',true],['Partially filled','0',true],['Pending','2',true]]) {
+    await details(status,qty);
+    await assert.rejects(reviewTicket(page,{id:'venue-123',cancel}),{message:'order_unverified'});
+    assert.equal(await page.evaluate(()=>window.cancelled || 0),0);
+  }
+  await details('Filled','2.00');
+  const {review}=await reviewTicket(page,{id:'venue-123'});
+  assert.equal(review.status,'filled');
+  assert.equal(review.filled_qty,'2.00');
+});

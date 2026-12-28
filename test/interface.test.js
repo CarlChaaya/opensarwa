@@ -79,3 +79,35 @@ test('an unavailable Trade breakdown gives one next step and never substitutes c
   assert.doesNotMatch(text,/unknown|0\.00 USD/);
   assert.equal(text.split('35.00 USD').length,2);
 });
+
+test('portfolio table explains signed gaps and separates Home and Trade figures',async()=>{
+  const {table}=await import('../src/table.js');
+  const usd=amount=>({amount,currency:'USD'});
+  const account={id:'aa',type:'trade',cash:usd('4.00'),balance:usd('15.00'),balance_source:'home',
+    positions:[{symbol:'XYZ',market_value:usd('12.00')}],positions_reconciled:false,
+    reconciliation:'balance_changed',balance_difference:usd('-1.00')};
+  const render=row=>table({source:'portfolio',accounts:[row],retrieved_at:'2025-03-01T12:00:00Z'});
+  assert.match(render(account),/Balance minus cash and visible holdings +-1.00 USD/);
+  assert.match(render(account),/balance changed during this read/i);
+  assert.match(render(account),/Trade limits unavailable.*Total Cash/);
+  const paired=render({...account,balance_source:'trade',home_balance:usd('15.00'),balance:usd('16.00'),
+    positions_reconciled:true,reconciliation:'matched',balance_difference:usd('0.00')});
+  assert.match(paired,/Trade balance +16.00 USD.*Home +15.00 USD/);
+  assert.doesNotMatch(paired,/Balance minus|Do not total/);
+});
+
+test('common help commands show a short safe path without needing a profile',t=>{
+  const cli=commands(t);
+  const welcome=cli('--help');
+  assert.match(welcome,/opensarwa portfolio/);
+  assert.ok(welcome.split('\n').length<=25);
+  assert.match(cli('trade','--help'),/trade preview <ticker>/);
+  assert.match(cli('trade','get','--help'),/--client-order-id/);
+  assert.match(cli('trade','submit','--help'),/--notional/);
+  assert.match(cli('config','--help'),/--read/);
+  assert.match(cli('login','--help'),/--renew/);
+  assert.match(cli('portfolio','--help'),/--activity-limit/);
+  assert.match(cli('paper','--help'),/paper market step/);
+  assert.match(cli('mcp','--help'),/--trade/);
+  assert.match(cli('accounts','--help'),/accounts list/);
+});

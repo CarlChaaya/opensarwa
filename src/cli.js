@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { disconnect, doctor, login, review, snapshot, status, verify } from './session.js';
-import { accounts, demo, demoOperation } from './accounts.js';
+import { tradeAccounts, accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
-import { cash, details, positions, activities } from './reads.js';
+import { cash, tradeDetails, details, positions, activities, portfolio } from './reads.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
 import { tradeOperations } from './execution.js';
@@ -12,50 +12,46 @@ import { Blocked } from './values.js';
 import { z } from 'zod';
 import pkg from '../package.json' with {type:'json'};
 
-const operations = [accounts, details, cash, positions, activities, prepare];
-const help = `OpenSarwa
+const operations = [accounts, details, cash, positions, activities, portfolio, prepare];
+const help = `OpenSarwa · Sarwa access for people, scripts and agents
 
-  opensarwa login                         Sign in privately and approve account access
-  opensarwa accounts list                 Check visible balances
-  opensarwa cash                          Cash and buying power by account
-  opensarwa disconnect                    Remove the saved sign-in and approval
+  opensarwa demo               Try sample accounts without signing in
+  opensarwa login              Connect or check a saved login
+  opensarwa accounts list      Get balances only
+  opensarwa portfolio          Combine balances, cash and holdings
+  opensarwa cash               See buying power and withdrawal limits
+  opensarwa positions list     Check holdings and reconciliation
+  opensarwa activities list    Read recent activity
+  opensarwa verify --saved     Check access without displaying balances
+  opensarwa disconnect         Remove the local session
 
-On first sign-in, OpenSarwa downloads Chromium if needed. Use opensarwa
-verify for a one-time check or opensarwa demo for sample data.
-Account reads display tables in Terminal and JSON when piped.
+  opensarwa config --help      Connect an agent
+  opensarwa paper --help       Practice with simulated money
+  opensarwa trade --help       Preview or supervise real orders
 
-opensarwa demo --format table
-opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper | --trade]
-opensarwa browser install [--dry-run]
-opensarwa verify [--saved | --guided | --confirm-permission]
-opensarwa mcp --demo
-opensarwa accounts list [--format table | --schema]
-opensarwa accounts get --account <id>
-opensarwa positions list [--account <id>]
-opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
-opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
-opensarwa review --trade                 Open Sarwa Trade for manual review only
-opensarwa trade preview <ticker> --side buy --notional <USD>
-opensarwa trade submit <ticker> --side buy --notional <USD> --account <id> --client-order-id <unique-id>
-opensarwa trade preview [--account <id>] --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
-opensarwa trade submit --account <id> --symbol <ticker> --type market|limit --side buy|sell --qty <shares> --client-order-id <unique-id>
-opensarwa trade get --account <id> --id <Sarwa-order-id>
-opensarwa trade cancel --account <id> --id <Sarwa-order-id>
-opensarwa mcp --trade                    Separate supervised trading mode (Mac)
-opensarwa doctor | status | login [--renew | --guided | --confirm-permission] | review | snapshot | disconnect
-opensarwa mcp [--tools sarwa_list_accounts,sarwa_list_positions]
-opensarwa paper accounts list | paper accounts get --account paper-usd
-opensarwa paper orders preview | submit | get | list | cancel | replace
-opensarwa paper market step | paper positions list | paper activities list | paper portfolio history
-opensarwa mcp --paper
+Append --help to a command for options or --schema for a tool contract.
+Results use tables in Terminal and JSON in scripts. Use --format to choose.`;
 
-Add --help for usage or --schema for a JSON contract. Paper trading uses
-synthetic TEST and FUND quotes. Trade submission uses real money and requires
-local approval. Never send a second order after an uncertain result.
+const guides={
+  login:'opensarwa login [--guided | --renew]\nSign in privately on Sarwa. A saved sign-in is checked first. Use --renew to replace it. --guided uses Mac dialogs.',
+  config:'opensarwa config claude|cursor|codex|vscode [--demo | --balances | --read | --paper | --trade]\nPrint settings to copy into your app. Default is demo. Real orders require --trade and local approval.',
+  mcp:'opensarwa mcp [--demo | --paper | --trade | --tools NAME,NAME]\nStart a local stdio server. Only --trade can request real orders.',
+  paper:'opensarwa paper accounts list\nopensarwa paper positions list\nopensarwa paper orders preview | submit | get | list | cancel | replace\nopensarwa paper market step\nSynthetic TEST and FUND quotes only.',
+  trade:`opensarwa trade preview <ticker> --side buy --notional <USD>
+opensarwa trade list --account <account-id>
+opensarwa trade get --account <account-id> (--id <order-id> | --client-order-id <reference>)
+opensarwa trade submit <ticker> --side buy --notional <USD> --account <account-id> --client-order-id <reference>
+opensarwa trade cancel --account <account-id> --id <order-id>
 
-Use login only after verifying permission for automated reads and data processing.
-Enter credentials only in the dedicated browser. Financial results are private.
-Review opens an interactive browser. Disconnect removes approval and the profile.`;
+Market is the default. Use --qty for shares and --type limit --limit-price <USD> for a limit.
+Submission and cancellation can move real money. They require local confirmation.
+Never send a second order to resolve an uncertain result.`,
+  accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
+  orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
+  browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
+  verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',
+  review:'opensarwa review [--trade]\nOpen a private browser with normal account rights.'
+};
 
 function parseOptions(op, args) {
   const input = Object.create(null);
@@ -67,7 +63,7 @@ function parseOptions(op, args) {
     if (key === 'refresh') { input.refresh = true; continue; }
     const value = args[++i];
     if (!value || value.startsWith('--')) throw new Blocked('invalid_command');
-    input[key] = key === 'limit' && /^\d{1,3}$/.test(value) ? Number(value) : value;
+    input[key] = ['limit','activity_limit'].includes(key) && /^\d{1,3}$/.test(value) ? Number(value) : value;
   }
   return input;
 }
@@ -92,7 +88,7 @@ async function dispatch(args) {
   const paper = args[0] === 'paper';
   if (paper) args = args.slice(1);
   const commands = paper ? paperOperations() : args[0]==='trade' ? tradeOperations() : operations;
-  const count = !paper && args[0]==='cash' ? 1 : 2;
+  const count = !paper && ['cash','portfolio'].includes(args[0]) && args[1]!=='history' ? 1 : 2;
   const op = args.length >= count && commands.find(o => o.command === args.slice(0,count).join(' '));
   if (op) {
     let flags=args.slice(count);
@@ -102,7 +98,6 @@ async function dispatch(args) {
     if (flags.length === 1 && ['--help','-h'].includes(flags[0])) return usage(op,paper);
     if (['trade preview','trade submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
       flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
-      if (op.command==='trade submit' && !flags.includes('--type')) flags.push('--type','market');
     }
     return op.call(parseOptions(op,flags));
   }
@@ -136,7 +131,7 @@ function serverOptions(args) {
   if (args.length === 1) return [operations];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
-  if (args.length === 2 && args[1] === '--trade') return [[accounts,details,cash,positions,activities,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
+  if (args.length === 2 && args[1] === '--trade') return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
     const selected = operations.filter(op => names.has(op.name));
@@ -148,6 +143,7 @@ function serverOptions(args) {
 
 async function main(args) {
   if (!args.length || (args.length === 1 && ['--help','-h'].includes(args[0]))) return help;
+  if (args.length===2 && ['--help','-h'].includes(args[1]) && Object.hasOwn(guides,args[0])) return guides[args[0]];
   if (args.length === 1 && args[0] === '--version') return pkg.version;
   if (args[0] === 'mcp') {
     const config = serverOptions(args);
@@ -157,7 +153,7 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','cash','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','cash','portfolio','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);

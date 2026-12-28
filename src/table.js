@@ -24,10 +24,29 @@ function details(item) {
   return grid(lines);
 }
 
+function reconciliationNotes(a) {
+  if (a.positions_reconciled===false) {
+    const lines=['Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.',
+      'Balance minus cash and visible holdings  '+display(a.balance_difference)];
+    if (a.reconciliation==='balance_changed') lines.push('The balance changed during this read.');
+    return lines;
+  }
+  if (a.reconciliation==='matched_after_refresh') return ['Reconciled after a second overview check.'];
+  return [];
+}
+
+function missingLimits(a) {
+  return !a.equities_buying_power && !a.available_to_withdraw && !a.held_for_orders && !a.crypto_buying_power;
+}
+const checkLimits='Trade limits unavailable. Open Total Cash in Sarwa Trade for buying power and withdrawals.';
+
 export function table(data) {
   if (data.source==='sarwa_trade') {
+    if (data.orders) return 'Sarwa Trade · Visible orders only\n'+records(data.orders)+'\nRefresh an order with opensarwa trade get --account '+data.account+' --id ORDER_ID';
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
       '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
+      (data.order.side==='buy'?'\nEstimated cost including fee  ':'\nEstimated proceeds after fee  ')+display(data.estimated_total)+
+      '\nTicket checks  '+data.checks.replaceAll('_',' ')+
       (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares : '')+
       (data.price ? '\nPrice  '+display(data.price) : '')+
       (data.buying_power ? '\nBuying power  '+display(data.buying_power) : '')+
@@ -47,6 +66,27 @@ export function table(data) {
     return 'Paper trading · tick ' + data.tick + '\n' + body;
   }
   const lines = [];
+  if (data.source==='portfolio') {
+    if (data.overall_balance) lines.push('Home balance  '+display(data.overall_balance));
+    if (data.visible_cash_total) lines.push('Visible cash  '+display(data.visible_cash_total));
+    for (const a of data.accounts) {
+      const balance=a.balance_source==='trade' ? 'Trade balance '+display(a.balance)+' · Home '+display(a.home_balance) :
+        label(a.balance_source)+' balance '+display(a.balance);
+      lines.push('',(a.variant ?? label(a.type))+' · '+a.id+' · '+balance+' · Cash '+display(a.cash));
+      if (a.type==='trade') lines.push(missingLimits(a) ? checkLimits :
+        'Equity buying power '+display(a.equities_buying_power)+' · Withdrawable '+display(a.available_to_withdraw)+' · Held '+display(a.held_for_orders));
+      lines.push('Holdings · '+a.reconciliation.replaceAll('_',' '),...reconciliationNotes(a));
+      if (a.positions_reconciled===null) lines.push('Breakdown unverified. Do not add holdings to cash.');
+      lines.push(records(a.positions));
+      if (a.activity_coverage) {
+        lines.push('Recent activity · Incomplete history',records(a.activity));
+        const c=a.activity_coverage;
+        if (c.ambiguous || c.unsupported) lines.push('Indistinguishable rows '+display(c.ambiguous)+' · Unsupported '+display(c.unsupported));
+      }
+    }
+    lines.push('','Buying power overlaps with cash. Managed cash stays in Invest.','Retrieved '+data.retrieved_at);
+    return lines.join('\n');
+  }
   if (data.accounts?.some(a=>'equities_buying_power' in a)) {
     const rows=data.accounts.map(a=>[label(a.type),display(a.cash)]);
     if (data.visible_cash_total && rows.length>1) rows.push(['Visible cash',display(data.visible_cash_total)]);
@@ -56,8 +96,8 @@ export function table(data) {
         if (a.available_to_withdraw) lines.push(label(a.type)+' · Withdrawable  '+display(a.available_to_withdraw));
         continue;
       }
-      if (!a.equities_buying_power && !a.available_to_withdraw && !a.held_for_orders && !a.crypto_buying_power) {
-        lines.push('Trade limits unavailable. Open Total Cash in Sarwa Trade for buying power and withdrawals.');
+      if (missingLimits(a)) {
+        lines.push(checkLimits);
         continue;
       }
       lines.push('', 'Trade',grid([
@@ -83,12 +123,7 @@ export function table(data) {
     for (const a of data.accounts) {
       lines.push('Account ' + a.id + ' · ' + a.source);
       if ('positions' in a) {
-        if (a.positions_reconciled === false) {
-          lines.push('Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.');
-          lines.push('Balance minus cash and visible holdings  ' + display(a.balance_difference));
-          if (a.reconciliation === 'balance_changed') lines.push('The balance changed during this read.');
-        }
-        if (a.reconciliation === 'matched_after_refresh') lines.push('Reconciled after a second overview check.');
+        lines.push(...reconciliationNotes(a));
         lines.push('Cash ' + display(a.cash) + ' · Balance ' + display(a.balance) +
           ' · Reconciled ' + display(a.positions_reconciled) + ' · Valuation ' + display(a.valuation_time));
         lines.push(records(a.positions));

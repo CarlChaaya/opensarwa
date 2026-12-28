@@ -1,13 +1,14 @@
-import { accounts } from './accounts.js';
-import { cash, details, positions, activities } from './reads.js';
+import { tradeAccounts, accounts } from './accounts.js';
+import { cash, tradeDetails, details, positions, activities, portfolio } from './reads.js';
 import { createReader } from './reader.js';
 import { createTradingClient as orderMethods } from './execution.js';
 
-function methods(reader) {
+function methods(reader,list=accounts,get=details) {
   return {
-    listAccounts:args => accounts.call(args,reader),
+    listAccounts:args => list.call(args,reader),
     getCash:args => cash.call(args,reader),
-    getAccount:args => details.call(args,reader),
+    getPortfolio:args => portfolio.call(args,reader),
+    getAccount:args => get.call(args,reader),
     listPositions:args => positions.call(args,reader),
     listActivities:args => activities.call(args,reader)
   };
@@ -15,7 +16,7 @@ function methods(reader) {
 
 // One-shot calls release the profile before returning. A client can reuse
 // one browser for a burst of reads and can always be closed explicitly.
-export const {listAccounts,getAccount,getCash,listPositions,listActivities} = methods();
+export const {listAccounts,getAccount,getCash,getPortfolio,listPositions,listActivities} = methods();
 
 export function createClient() {
   const reader = createReader();
@@ -26,5 +27,5 @@ export { createPaperClient } from './paper.js';
 export { prepareOrder } from './orders.js';
 // Trading clients always make fresh reads, including immediately after a write.
 export function createTradingClient() {
-  return {...methods(),...orderMethods()};
+  return {...methods(undefined,tradeAccounts,tradeDetails),...orderMethods()};
 }
