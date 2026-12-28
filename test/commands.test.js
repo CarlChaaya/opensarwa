@@ -21,7 +21,7 @@ while (!/^chromium-\d+$/.test(basename(revision))) {
 const env = { PATH: process.env.PATH, HOME: home, PLAYWRIGHT_BROWSERS_PATH: dirname(revision) };
 const prefix = ['--import', './test/offline.js', 'src/cli.js'];
 
-async function command(args, extra = {}, fixture = true) {
+async function command(args, extra = {}, fixture = true, checkPrompt) {
   const child = spawn(process.execPath, [...(fixture ? prefix : ['src/cli.js']), ...args], {
     env: { ...env, ...extra }, timeout: 25_000
   });
@@ -37,6 +37,7 @@ async function command(args, extra = {}, fixture = true) {
   });
   const [code] = await once(child, 'close');
   assert.doesNotMatch(out + err, /PRIVATE|https?:\/\/|\.opensarwa/);
+  checkPrompt?.(err);
   const result = JSON.parse(out);
   assert.equal(code, result.status === 'blocked' ? 1 : 0);
   return result;
@@ -57,6 +58,18 @@ test('default CLI never launches, validates arguments, and creates no private st
   unlinkSync(directory);
 });
 
+test('approval identifies missing ownership without suggesting an unknown product or sharing private labels', async () => {
+  const reject = (page, check) => command(['verify','--confirm-permission'],
+    {TEST_PAGE:page,TEST_CONFIRM:'NO'},true,check);
+  await reject('overview', prompt => {
+    assert.match(prompt,/Trade \(ownership unverified\), Invest \(ownership unverified\)/);
+    assert.doesNotMatch(prompt,/unknown|Risk|USD|\$/);
+  });
+  await reject('dashboard', prompt => {
+    assert.match(prompt,/Trade \(Individual\), Save\+ \(Joint\), Invest \(Individual\), Invest \(Corporate\)/);
+  });
+});
+
 test('one-time verification uses a nonpersistent context and returns only safe checks', async () => {
   const run = extra => command(['verify','--confirm-permission'],{TEST_PAGE:'cards',...extra});
   assert.equal((await run({TEST_CONFIRM:'NO'})).reason,'approval_cancelled');
@@ -70,6 +83,35 @@ test('one-time verification uses a nonpersistent context and returns only safe c
   assert.doesNotMatch(JSON.stringify(mismatch),/XYZ|USD|\.00|[a-f0-9]{16}/);
   assert.equal(existsSync(directory),false);
   assert.equal((await command(['verify','--confirm-permission'],{},false)).reason,'terminal_required');
+});
+
+test('one-time check covers Invest panels and Trade together and reports the last step without account data', async () => {
+  const visits = join(home,'temporary-visits');
+  const result = await command(['verify','--confirm-permission'],{TEST_PAGE:'combined',TEST_LOG:visits},true,prompt => {
+    assert.match(prompt,/Checking Invest holdings[\s\S]*Checking Trade holdings[\s\S]*Checking recent activity/);
+    assert.doesNotMatch(prompt,/XYZ|USD|\$|accountNumber/);
+  });
+  assert.equal(result.status,'checked');
+  assert.deepEqual(result.checks.map(c => [c.source,c.positions,c.activity]),
+    [['invest','matched','visible'],['trade','matched','visible']]);
+  assert.deepEqual(readFileSync(visits,'utf8').trim().split('\n'),[
+    'opened','/login','closed','opened','/home','/trade','closed',
+    'opened','/home','/trade/transactions','closed'
+  ]);
+  assert.equal(existsSync(directory),false);
+});
+
+test('one-time checks report progress after approval and time out if a read stops responding', async () => {
+  const check = (extra, prompt) => command(['verify','--confirm-permission'],
+    {TEST_PAGE:'cards', ...extra},true,prompt);
+  const result = await check({TEST_VERIFY_STALL:'1'}, prompt => {
+    assert.match(prompt,/Checking balances and holdings/);
+    assert.doesNotMatch(prompt,/Checking recent activity|XYZ|USD|\$/);
+  });
+  assert.equal(result.reason,'timeout');
+  assert.equal(existsSync(directory),false);
+  await check({}, prompt => assert.match(prompt,/Checking balances and holdings[\s\S]*Checking recent activity/));
+  await check({TEST_CONFIRM:'NO'}, prompt => assert.doesNotMatch(prompt,/Checking balances|Checking recent activity/));
 });
 
 test('interactive setup, independent CLI and MCP reads, expiry, changed inventory and local disconnect', async () => {

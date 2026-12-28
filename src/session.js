@@ -76,6 +76,21 @@ export async function disconnect() {
   return status();
 }
 
+// Keep one controlled tab at a time. Do not carry the sign-in document or
+// its frames into a check, and install read guards on a fresh blank page.
+async function temporaryTab(context, work) {
+  const page = await context.newPage();
+  const closeExtra = other => { void other.close().catch(() => {}); };
+  context.on('page',closeExtra);
+  try {
+    if (context.pages().length !== 1 || page.url() !== 'about:blank') throw new Blocked('unexpected_browser_state');
+    return await work(page);
+  } finally {
+    context.off('page',closeExtra);
+    await page.close();
+  }
+}
+
 async function browser(slot, interactive, work) {
   if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
   const { chromium } = await import('playwright');
@@ -87,9 +102,7 @@ async function browser(slot, interactive, work) {
     const instance = await chromium.launch(options).catch(() => { throw new Blocked('browser_unavailable'); });
     try {
       const context = await instance.newContext(isolation);
-      const page = await context.newPage();
-      context.on('page', other => { void other.close().catch(() => {}); });
-      try { return await work(page); }
+      try { return await work(context); }
       finally { await context.close(); }
     } finally { await instance.close(); }
   }
@@ -153,11 +166,13 @@ async function authorize(page, guided, once) {
     if (new URL(page.url()).origin !== new URL(loginURL).origin) throw new Blocked('unverified_address');
     if (guided) {
       // Never race manual login or an OTP page. No DOM reads during sign-in.
+      if (once) process.stderr.write('Sign in privately in the Sarwa window. Waiting for the dashboard.\n');
       try {
         await waitForOverview(page);
       } catch {
         throw new Blocked(cancel.signal.aborted ? 'approval_cancelled' : 'sign_in_required');
       }
+      if (once) process.stderr.write('Review access in the Mac dialog.\n');
       await macApproval(once ? 'review-once' : 'review', cancel.signal);
     } else {
       await ask('Sign in only in the Sarwa browser. When all accounts are visible, press Enter here. ');
@@ -166,8 +181,10 @@ async function authorize(page, guided, once) {
     const address = dashboardURL(page.url());
     const key = randomBytes(32).toString('hex');
     const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
-    const products = snapshot.accounts.map(a => a.product + ' (' + a.ownership + ')');
+    const products = snapshot.accounts.map(({product, ownership}) =>
+      product + ' (' + (ownership === 'unknown' ? 'ownership unverified' : ownership) + ')');
     if (guided) {
+      if (once) process.stderr.write('Review the account list and choose Check once or Cancel.\n');
       await macApproval(once ? 'approve-once' : 'approve', cancel.signal, products);
     } else {
       const confirm = await ask(
@@ -265,10 +282,26 @@ export function positionCheck(a) {
 
 export async function verify(guided = false) {
   requireOperator(guided);
-  return browser(null,true,async page => {
-    const state = await authorize(page,guided,true);
-    const positions = await readApproved(page,state,'positions');
-    const activity = await readApproved(page,state,'activity');
+  return browser(null,true,async context => {
+    const state = await temporaryTab(context, page => authorize(page,guided,true));
+    // The deadline starts after approval. Leaving this callback closes the
+    // disposable context, including any outstanding browser work.
+    let timer, positions, activity;
+    const deadline = new Promise((_,reject) => {
+      timer = setTimeout(() => reject(new Blocked('timeout')),90_000);
+    });
+    try {
+      process.stderr.write('Checking balances and holdings. No further approval needed.\n');
+      const progress = message => process.stderr.write(message + '\n');
+      const check = scope => Promise.race([
+        temporaryTab(context, page => readApproved(page,state,scope,undefined,progress)), deadline
+      ]);
+      positions = await check('positions');
+      process.stderr.write('Checking recent activity.\n');
+      activity = await check('activity');
+    } finally {
+      clearTimeout(timer);
+    }
     return {
       status:'checked', session:'closed',
       home_balance_reconciled:positions.inventory.home_balance_reconciled ?? null,
@@ -287,7 +320,7 @@ export async function verify(guided = false) {
   });
 }
 
-async function readApproved(page,state,scope,alias) {
+async function readApproved(page,state,scope,alias,progress) {
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
   let pending, rejected;
@@ -314,6 +347,7 @@ async function readApproved(page,state,scope,alias) {
   };
   await page.context().route('**/*',guard);
   try {
+    progress?.('Checking approved accounts on Home.');
     await visit(state.address);
     const selectTable = alias && (scope === 'positions' || scope === 'activity');
     let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope);
@@ -341,6 +375,7 @@ async function readApproved(page,state,scope,alias) {
         const again = await readDashboard(page, state.address, state.key, undefined, 'accounts');
         if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
       }
+      progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       await readPortfolio(page, account, state.key, scope);
       if (scope !== 'snapshot') account.source = 'invest';
     }
@@ -349,6 +384,7 @@ async function readApproved(page,state,scope,alias) {
       const [account] = trades;
       if (scope !== 'snapshot') account.source = 'trade';
       if (scope !== 'activity') {
+        progress?.('Checking Trade holdings.');
         await visit('https://www.sarwa.co/trade');
         const holdings = await readTrade(page, undefined, scope === 'details',
           scope === 'positions' ? account.balance : undefined);
@@ -356,6 +392,7 @@ async function readApproved(page,state,scope,alias) {
         if (holdings?.positions?.length) account.positions = holdings.positions;
       }
       if (scope === 'activity' || scope === 'snapshot') {
+        progress?.('Checking Trade activity.');
         await visit('https://www.sarwa.co/trade/transactions');
         const report = await readActivity(page, undefined, true);
         if (report?.rows?.length) account.activity = report.rows;
@@ -367,6 +404,7 @@ async function readApproved(page,state,scope,alias) {
     if (scope === 'positions') {
       const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
       if (mismatches.length) {
+        progress?.('Rechecking balances on Home.');
         await visit(state.address);
         const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');
         if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {

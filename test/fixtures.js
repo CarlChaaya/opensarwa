@@ -33,3 +33,20 @@ export function dashboard(amount = 'USD 1,200.01000') {
     account('Invest', 'PRIVATE-D', 'USD 2.55', '', 'Corporate')
   );
 }
+
+const overview = '<div><div>Overall balance</div><div>$250.00</div><div>Earnings</div><span>$25.00</span><div>Returns</div></div>' +
+ '<button onclick="detail()"><h3>PRIVATE NAME</h3><div>Risk 3/7</div><div>Account Balance Earnings</div><div>$250.00</div><div>11.11%</div><div>$25.00</div></button>';
+export const investHome = overview + '<script>' + [
+  'function detail(){history.pushState({}, "", "/home/invest/account-detail?accountNumber=TEST");document.body.innerHTML=' +
+  JSON.stringify('<section><div>Account Stats</div><div>Net Deposits</div><div>$225.00</div>' +
+  '<div>Portfolio Details</div><button onclick="details()">View details</button>' +
+  '<button aria-label="transactions" role="tab" onclick="transactions()">Transactions</button></section>') + '}',
+  'function details(){history.pushState({}, "", "/home/invest/portfolio-detail?accountNumber=TEST");document.body.innerHTML='+
+  JSON.stringify('<button onclick="detail()">Go Back</button><button role="tab" aria-label="current_positions" onclick="current()">Current positions</button><div id="panel">Target portfolio 50%</div>') + '}',
+  'function current(){document.getElementById("panel").innerHTML='+
+  JSON.stringify('<div>XYZ</div><div>US Bonds</div><div>90%</div><div>Units 3.40</div><div>Market Value $225.00</div><div>Performance +2%</div>' +
+  '<div>USD</div><div>Cash (in USD)</div><div>10% | $25.00</div>') + '}',
+  'function transactions(){document.body.innerHTML=' +
+  JSON.stringify('<div>Transactions</div><div>Feb 3, 2026</div><button>Dividends received $1.20</button>') +
+  ';setTimeout(()=>document.body.innerHTML += "<button>Deposits received $50.00</button>",150)}'
+].join('\n') + '</script>';

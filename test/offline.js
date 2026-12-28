@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
-import { account, dashboard, section } from './fixtures.js';
+import { account, dashboard, investHome, section } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
@@ -18,6 +18,15 @@ chromium.launch = async options => {
     assert.equal(settings.storageState,undefined);
     const context = await create({...settings,offline:true});
     await fixture(context,{headless:false,temporary:true});
+    if (process.env.TEST_VERIFY_STALL) {
+      // Accelerate only the post-approval deadline and simulate a lost response.
+      const schedule = globalThis.setTimeout;
+      globalThis.setTimeout = (fn,ms,...args) => schedule(fn,ms === 90_000 ? 80 : ms,...args);
+      context.on('page', page => {
+        const goto = page.goto.bind(page);
+        page.goto = (url,options) => url === loginURL ? goto(url,options) : new Promise(() => {});
+      });
+    }
     return context;
   };
   return browser;
@@ -39,6 +48,16 @@ chromium.launchPersistentContext = async (profile, options) => {
 
 async function fixture(context,options) {
   const address = new URL('/dashboard', loginURL).href;
+  if (options.temporary && process.env.TEST_LOG) {
+    const log = event => appendFileSync(process.env.TEST_LOG,event + '\n');
+    context.on('page', page => {
+      log('opened');
+      page.once('close', () => log('closed'));
+    });
+    context.on('request', request => {
+      if (request.isNavigationRequest()) log(new URL(request.url()).pathname);
+    });
+  }
   if (process.env.TEST_PAGE === 'timeout') {
     context.pages()[0].goto = async () => { throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'}); };
   }
@@ -53,7 +72,7 @@ async function fixture(context,options) {
   let overviews = 0;
   await context.route('**/*', route => {
     const url = route.request().url();
-    if (['cards','overview'].includes(process.env.TEST_PAGE)) {
+    if (['cards','overview','combined'].includes(process.env.TEST_PAGE)) {
       const home = '/home?initial=false';
       const path = new URL(url).pathname;
       const origin = new URL(loginURL).origin;
@@ -83,6 +102,10 @@ async function fixture(context,options) {
       if (process.env.TEST_PAGE === 'overview') {
         views['/home'] = views['/home'].replace('$51.00', process.env.TEST_MISMATCH ? '$62.00' : '$61.00') +
           '<button onclick="location.reload()"><h3>PRIVATE</h3> Risk 3/7 Account Balance Earnings $10.00 0% $0.00</button>';
+      }
+      if (process.env.TEST_PAGE === 'combined') {
+        views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
+          '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
       }
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path] });

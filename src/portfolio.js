@@ -76,9 +76,11 @@ export async function readPortfolio(page, account, key, scope = 'snapshot') {
   const cards = await page.getByRole('button', { name:/^.{1,120} Risk [1-7]\/7 Account Balance Earnings [-+]?\$/i }).all();
   let selected;
   for (const card of cards) {
-    const heading = card.getByRole('heading').first();
-    if (!await heading.count()) continue;
-    const name = (await heading.innerText()).replace(/\s+/g, ' ').trim();
+    // Read the current labels in one call. A re-render between count() and
+    // innerText() could otherwise leave us waiting for a vanished heading.
+    const headings = await card.getByRole('heading').allInnerTexts();
+    if (headings.length !== 1) continue;
+    const name = headings[0].replace(/\s+/g, ' ').trim();
     if (accountAlias('Invest', name, key) === account.alias) {
       if (selected) throw new Blocked('duplicate_account');
       selected = card;
