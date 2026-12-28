@@ -25,7 +25,8 @@ jobs:
           - os: ${{ github.event_name == 'workflow_dispatch' && inputs.node24_mac == 'intel' && 'macos-15-intel' || 'macos-15' }}
             node: '24'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # A full offline run can exceed 15 minutes on a hosted Intel Mac.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
