@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import pkg from '../package.json' with {type:'json'};
 
 function commands(t) {
   const home = mkdtempSync(join(tmpdir(),'sarwa-interface-'));
@@ -29,7 +30,7 @@ test('help and schemas describe optional inputs without opening a store',t => {
   assert.match(cli('positions','list','--help'),/--format/);
   assert.match(cli('paper','accounts','list','--format','table'),/10000.00 USD/);
   assert.match(cli('paper','positions','list','--format','table'),/No entries/);
-  assert.match(cli('--version'),/^0\.2\.0/);
+  assert.equal(cli('--version').trim(),pkg.version);
   assert.equal(JSON.parse(cli('orders','submit')).reason,'live_trading_unavailable');
   assert.equal(JSON.parse(cli('orders','list')).reason,'unsupported_view');
   assert.equal(JSON.parse(cli('portfolio','history')).reason,'unsupported_view');

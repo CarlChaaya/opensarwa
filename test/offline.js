@@ -1,6 +1,8 @@
 // Preloaded only by tests. No production fixture switches or custom URLs.
 import assert from 'node:assert/strict';
-import { appendFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { appendFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
@@ -8,6 +10,21 @@ import { account, dashboard, investHome, section } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
+if (process.env.TEST_TTY) process.stdout.isTTY = true;
+// Simulate first use without invoking an installer or changing the real browser cache.
+if (process.env.TEST_INSTALL) {
+  const installed = chromium.executablePath.bind(chromium);
+  chromium.executablePath = () => join(home,'missing');
+  childProcess.spawnSync = (cmd, args) => {
+    assert.equal(cmd,process.execPath);
+    assert.match(args[0],/playwright\/cli\.js$/);
+    assert.deepEqual(args.slice(1),['install','chromium','--no-shell']);
+    appendFileSync(join(home,'installer'),'install\n');
+    if (process.env.TEST_INSTALL === 'ok') chromium.executablePath = installed;
+    return {status:process.env.TEST_INSTALL === 'fail' ? 1 : 0};
+  };
+  syncBuiltinESMExports();
+}
 const launchTemporary = chromium.launch.bind(chromium);
 chromium.launch = async options => {
   assert.equal(process.argv[2],'verify');
@@ -43,6 +60,19 @@ chromium.launchPersistentContext = async (profile, options) => {
   const context = await launch(profile, {
     headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false
   });
+  if (process.env.TEST_LIFETIME && options.headless) {
+    const log = event => appendFileSync(process.env.TEST_LIFETIME,event + '\n');
+    log('opened');
+    context.once('close', () => log('closed'));
+  }
+  if (process.env.TEST_READ_STALL && options.headless) {
+    const schedule = globalThis.setTimeout;
+    globalThis.setTimeout = (fn,ms,...args) => schedule(fn,ms === 90_000 ? 100 : ms,...args);
+    // A simulated browser stops responding to its navigation timeout.
+    context.pages()[0].goto = () => new Promise((_,reject) => {
+      schedule(() => reject(new Error('PRIVATE browser diagnostic')),800);
+    });
+  }
   return fixture(context,options);
 };
 
@@ -72,6 +102,9 @@ async function fixture(context,options) {
   let overviews = 0;
   await context.route('**/*', route => {
     const url = route.request().url();
+    if (process.env.TEST_LIFETIME && existsSync(join(home,'expire'))) {
+      return route.fulfill({status:401,body:'<main>Signed out</main>'});
+    }
     if (['cards','overview','combined'].includes(process.env.TEST_PAGE)) {
       const home = '/home?initial=false';
       const path = new URL(url).pathname;

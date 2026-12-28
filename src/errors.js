@@ -1,6 +1,7 @@
 import { Blocked } from './values.js';
 
 export const explanations = {
+  client_closed: 'This client is closed. Create a new OpenSarwa client to continue.',
   browser_install_failed: 'Chromium installation failed. Check the connection, available disk space and Playwright platform support.',
   unsupported_language: 'The reader supports English views. Check the language in your browser.',
   rate_limited: 'The site limited this request. Stop automatic retries and wait before reading again.',
@@ -22,14 +23,14 @@ export const explanations = {
   balance_mismatch: 'The visible balances do not match the overall balance. Check the dashboard.',
   invalid_command: 'Run opensarwa --help to see the accepted commands.',
   terminal_required: 'Use a private interactive terminal for sign-in.',
-  permission_required: 'Live access is off. Review the applicable agreements before interactive setup.',
+  permission_required: 'Access is off. If your agreements permit it, run opensarwa login in a private terminal.',
   unsafe_storage: 'Use a private, owner-only local profile. Check ownership, permissions and symlinks.',
   invalid_approval: 'Local approval is unreadable. Review the local setup before authorizing again.',
   approval_cancelled: 'Recurring reads were not enabled.',
   busy: 'Another operation may be using the profile. Wait for it to finish.',
   debug_enabled: 'Disable debug logging before using the browser.',
   unexpected_browser_state: 'The private browser did not start with a single blank tab.',
-  sign_in_required: 'Sign-in or verification is required. Use the interactive login command.',
+  sign_in_required: 'Sign-in or verification is required. Run opensarwa login in a private terminal.',
   unverified_address: 'The displayed address is outside the approved dashboard scope.',
   unverified_layout: 'A supported visible account inventory could not be verified.',
   incomplete_inventory: 'The account inventory is ambiguous or incomplete.',

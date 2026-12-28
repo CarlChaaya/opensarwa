@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -12,13 +13,53 @@ import { Blocked, reconcilePositions } from './values.js';
 import { readPortfolio } from './portfolio.js';
 import { readActivity } from './activity.js';
 import { readTrade } from './trade.js';
+import { installBrowser } from './setup.js';
 
 const directory = join(homedir(), '.opensarwa');
 const slots = ['browser','browser-next'];
 const marker = join(directory, 'managed-v1');
 const grant = join(directory, 'permission.json');
 const lock = join(directory, 'busy');
-const exclusive = task => withLock(lock, task);
+const idle = join(directory, 'idle');
+
+// Only an idle owner may be asked to yield. Never retry an operation once
+// started and never take the lock away from a process using its profile.
+async function exclusive(task) {
+  let started = false;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await withLock(lock, () => {
+        started = true;
+        if (exists(idle)) rmSync(idle,{force:true}); // interrupted idle owner
+        return task();
+      });
+    } catch (error) {
+      if (started || !(error instanceof Blocked) || error.message !== 'busy' || attempt >= 40) throw error;
+      if (!attempt) {
+        if (!exists(idle)) throw error;
+        rmSync(idle,{force:true});
+      }
+      await delay(40);
+    }
+  }
+}
+
+// The marker contains no account data. Removing it requests a handoff to
+// another CLI or agent. The lock remains held until Chromium has closed.
+function onIdle(release) {
+  writeFileSync(idle,'',privateFile);
+  let watcher;
+  try {
+    watcher = watch(idle,release);
+    watcher.on('error',release);
+  } catch { release(); }
+  return () => {
+    watcher?.close();
+    if (!exists(idle)) return false;
+    rmSync(idle,{force:true});
+    return true;
+  };
+}
 
 function removeProfile(slot) {
   const path = join(directory,slot);
@@ -175,7 +216,10 @@ async function authorize(page, guided, once) {
       if (once) process.stderr.write('Review access in the Mac dialog.\n');
       await macApproval(once ? 'review-once' : 'review', cancel.signal);
     } else {
-      await ask('Sign in only in the Sarwa browser. When all accounts are visible, press Enter here. ');
+      await ask('Sign in only at www.sarwa.co in the new window. Keep passwords and codes there.\n' +
+        'Continue only if your agreements allow automated reads' +
+        (once ? ' for this check.' : ', local sign-in storage and access by your chosen apps.') +
+        '\nWhen all accounts are visible, press Enter here to review them. Press Ctrl+C to cancel. ');
     }
     if (page.url() === loginURL) throw new Blocked('sign_in_required');
     const address = dashboardURL(page.url());
@@ -201,13 +245,20 @@ async function authorize(page, guided, once) {
   } finally { terminal?.close(); }
 }
 
-function requireOperator(guided) {
+async function prepareSignIn(guided) {
   if (guided && process.platform !== 'darwin') throw new Blocked('terminal_required');
   if (!guided && (!process.stdin.isTTY || !process.stderr.isTTY)) throw new Blocked('terminal_required');
+  if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
+  const { chromium } = await import('playwright');
+  if (!existsSync(chromium.executablePath())) {
+    process.stderr.write('Downloading Chromium for private sign-in. Your default browser stays the same.\n');
+    installBrowser(false);
+    if (!existsSync(chromium.executablePath())) throw new Blocked('browser_install_failed');
+  }
 }
 
 export async function login(guided = false) {
-  requireOperator(guided);
+  await prepareSignIn(guided);
   if (!managed()) {
     mkdirSync(directory, { mode: 0o700 });
     writeFileSync(marker, '', privateFile);
@@ -264,12 +315,39 @@ export function snapshot() {
   return readAccounts('snapshot');
 }
 
-export async function readAccounts(scope, alias) {
+export function readAccounts(scope, alias) {
+  return withReader(({read}) => read(scope,alias));
+}
+
+// Playwright timeouts cover individual calls. Bound the whole read too.
+// On failure the enclosing browser callback closes all outstanding work.
+async function boundedRead(work) {
+  let timer;
+  const deadline = new Promise((_,reject) => {
+    timer = setTimeout(() => reject(new Blocked('timeout')),90_000);
+  });
+  try { return await Promise.race([work(),deadline]); }
+  finally { clearTimeout(timer); }
+}
+
+export async function withReader(work) {
   if (!managed()) throw new Blocked('permission_required');
   return exclusive(async () => {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
-    return browser(state.slot,false,page => readApproved(page,state,scope,alias));
+    return browser(state.slot,false,page => work({
+      read:(scope,alias) => boundedRead(() => readApproved(page,state,scope,alias)),
+      validate() {
+        const current = approval();
+        if (!current || Object.keys(state).some(k => current[k] !== state[k])) throw new Blocked('permission_required');
+        if (page.isClosed() || page.url() !== 'about:blank') throw new Blocked('unexpected_browser_state');
+      },
+      async park() {
+        // Stop the site's scripts and background refresh between requests.
+        await page.goto('about:blank',{waitUntil:'commit',timeout:3000});
+      },
+      onIdle
+    }));
   });
 }
 
@@ -281,27 +359,17 @@ export function positionCheck(a) {
 }
 
 export async function verify(guided = false) {
-  requireOperator(guided);
+  await prepareSignIn(guided);
   return browser(null,true,async context => {
     const state = await temporaryTab(context, page => authorize(page,guided,true));
-    // The deadline starts after approval. Leaving this callback closes the
-    // disposable context, including any outstanding browser work.
-    let timer, positions, activity;
-    const deadline = new Promise((_,reject) => {
-      timer = setTimeout(() => reject(new Blocked('timeout')),90_000);
-    });
-    try {
+    const {positions,activity} = await boundedRead(async () => {
       process.stderr.write('Checking balances and holdings. No further approval needed.\n');
       const progress = message => process.stderr.write(message + '\n');
-      const check = scope => Promise.race([
-        temporaryTab(context, page => readApproved(page,state,scope,undefined,progress)), deadline
-      ]);
-      positions = await check('positions');
+      const check = scope => temporaryTab(context, page => readApproved(page,state,scope,undefined,progress));
+      const positions = await check('positions');
       process.stderr.write('Checking recent activity.\n');
-      activity = await check('activity');
-    } finally {
-      clearTimeout(timer);
-    }
+      return {positions,activity:await check('activity')};
+    });
     return {
       status:'checked', session:'closed',
       home_balance_reconciled:positions.inventory.home_balance_reconciled ?? null,

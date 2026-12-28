@@ -36,7 +36,8 @@ export function table(data) {
     if (data.home_earnings_reconciled === false) lines.push('Earnings withheld because the Home amounts did not reconcile.');
   } else if (data.scope === 'visible_accounts_only') {
     lines.push(grid([['Account ID','Type','Ownership','Balance','Valuation date'],
-      ...data.accounts.map(a => [a.id,a.variant ?? a.type,a.ownership,display(a.balance),display(a.valuation_time)])]));
+      ...data.accounts.map(a => [a.id,a.variant ?? label(a.type),a.ownership === 'unknown' ? 'unverified' : a.ownership,
+        display(a.balance),display(a.valuation_time)])]));
     if (data.overall_balance) lines.push('Dashboard balance  ' + display(data.overall_balance));
   } else {
     for (const a of data.accounts) {
@@ -59,5 +60,22 @@ export function table(data) {
     }
   }
   lines.push(data.source === 'demo' ? 'Synthetic example. No account access.' : 'Visible data only. Retrieved ' + data.retrieved_at);
+  return lines.join('\n');
+}
+
+// Only pre-defined verification states are shown here. A one-time check
+// deliberately excludes amounts, account IDs and transaction details.
+export function verificationTable(result) {
+  const state = value => value == null ? 'unverified' : value ? 'matched' : 'mismatch';
+  const lines = ['Temporary session closed. No sign-in saved.',
+    'Home balance ' + state(result.home_balance_reconciled) + ' · Earnings ' + state(result.home_earnings_reconciled)];
+  for (const row of result.checks) {
+    const flags = [row.ambiguous && 'possible repeats', row.unsupported && 'unsupported rows'].filter(Boolean);
+    lines.push(label(row.source) + ' · Holdings ' + row.positions.replaceAll('_',' ') +
+      ' · Recent activity ' + row.activity + (flags.length ? ' (' + flags.join(', ') + ')' : ''));
+  }
+  if (result.checks.some(row => !row.positions.startsWith('matched'))) {
+    lines.push('Check the breakdown in Sarwa before adding holdings and cash.');
+  }
   return lines.join('\n');
 }

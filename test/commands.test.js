@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
@@ -36,8 +36,10 @@ async function command(args, extra = {}, fixture = true, checkPrompt) {
     }
   });
   const [code] = await once(child, 'close');
-  assert.doesNotMatch(out + err, /PRIVATE|https?:\/\/|\.opensarwa/);
+  const visible = args.at(-1) === '--schema' ? out.replaceAll('https://json-schema.org/draft/2020-12/schema','') : out;
+  assert.doesNotMatch(visible + err, /PRIVATE|https?:\/\/|\.opensarwa/);
   checkPrompt?.(err);
+  if (extra.TEST_TTY) return {out,err,code};
   const result = JSON.parse(out);
   assert.equal(code, result.status === 'blocked' ? 1 : 0);
   return result;
@@ -45,7 +47,8 @@ async function command(args, extra = {}, fixture = true, checkPrompt) {
 
 test('default CLI never launches, validates arguments, and creates no private state', async () => {
   for (const [args, expected] of [
-    [['status'], 'disconnected'], [['review'], 'terminal_required'], [['snapshot'], 'permission_required'], [['login'], 'permission_required'],
+    [['status'], 'disconnected'], [['review'], 'terminal_required'], [['snapshot'], 'permission_required'], [['login'], 'terminal_required'],
+    [['verify'], 'terminal_required'],
     [['login','--confirm-permission'], 'terminal_required'], [['snapshot','https://example.invalid/PRIVATE'], 'invalid_command'],
     [['mcp', '--port', '9999'], 'invalid_command'], [['disconnect'], 'disconnected']
   ]) {
@@ -112,6 +115,32 @@ test('one-time checks report progress after approval and time out if a read stop
   assert.equal(existsSync(directory),false);
   await check({}, prompt => assert.match(prompt,/Checking balances and holdings[\s\S]*Checking recent activity/));
   await check({TEST_CONFIRM:'NO'}, prompt => assert.doesNotMatch(prompt,/Checking balances|Checking recent activity/));
+});
+
+test('plain login and verify provision missing Chromium only during interactive setup', async () => {
+  const log = join(home,'installer');
+  const extra = {TEST_PAGE:'cards',TEST_INSTALL:'ok'};
+  assert.equal((await command(['doctor'],extra)).chromium,'missing');
+  assert.equal((await command(['accounts','list'],extra)).status,'blocked');
+  assert.equal((await command(['login'],{...extra,DEBUG:'test'})).reason,'debug_enabled');
+  assert.equal(existsSync(log),false);
+  for (const TEST_INSTALL of ['fail','missing']) {
+    assert.equal((await command(['login'],{TEST_INSTALL})).reason,'browser_install_failed');
+  }
+  assert.equal(existsSync(directory),false);
+  assert.equal((await command(['verify'],extra)).status,'checked');
+  assert.equal(existsSync(directory),false);
+  const connected = await command(['login'],extra,true, prompt => {
+    assert.match(prompt,/Chromium/);
+    assert.match(prompt,/automated reads/);
+    assert.match(prompt,/opensarwa accounts list/);
+  });
+  assert.equal(connected.status,'configured');
+  const cancelled = await command(['login'],{TEST_CONFIRM:'NO'});
+  assert.equal(cancelled.reason,'approval_cancelled');
+  assert.equal((await command(['accounts','list'],{TEST_PAGE:'cards'})).status,'partial');
+  assert.equal(readFileSync(log,'utf8'),'install\n'.repeat(4));
+  await command(['disconnect']);
 });
 
 test('interactive setup, independent CLI and MCP reads, expiry, changed inventory and local disconnect', async () => {
@@ -470,4 +499,204 @@ test('positions handle delayed holdings and a changing Home value without disgui
       assert.equal(readFileSync(log,'utf8'),visits);
     }
   } finally {await command(['disconnect']);}
+});
+
+test('agent shares a browser, reports freshness, obeys refresh and yields to disconnect', async () => {
+  const log = join(home,'repeat-visits'), lifecycle = join(home,'repeat-browser');
+  const fixture = {TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  const client = new Client({name:'repeat',version:'1'});
+  const transport = new StdioClientTransport({command:process.execPath,
+    args:[...prefix,'mcp'],env:{...env,...fixture,TEST_LOG:log,TEST_LIFETIME:lifecycle},stderr:'pipe'});
+  const invoke = async (name='sarwa_list_accounts',args={}) =>
+    (await client.callTool({name,arguments:args})).structuredContent;
+  const events = () => readFileSync(lifecycle,'utf8');
+  try {
+    await client.connect(transport);
+    const tools = (await client.listTools()).tools;
+    assert.equal(tools.find(t => t.name==='sarwa_list_accounts').inputSchema.properties.refresh.type,'boolean');
+    const [first,repeat] = await Promise.all([invoke(),invoke()]);
+    assert.equal(first.data.freshness.cached,false);
+    assert.equal(repeat.data.freshness.cached,true);
+    assert.equal(repeat.data.retrieved_at,first.data.retrieved_at);
+    assert.ok(repeat.data.freshness.age_ms>=0);
+    assert.equal(readFileSync(log,'utf8'),'/home\n');
+    const current = await invoke(undefined,{refresh:true});
+    assert.equal(current.data.freshness.cached,false);
+    assert.equal(readFileSync(log,'utf8'),'/home\n/home\n');
+    const positions = await invoke('sarwa_list_positions');
+    assert.equal(positions.data.accounts[0].positions_reconciled,true);
+    assert.equal((await invoke('sarwa_list_positions')).data.freshness.cached,true);
+    const rows = await invoke('sarwa_list_activities',{limit:1});
+    assert.equal(rows.data.accounts[0].activity.length,1);
+    const filtered = await invoke('sarwa_list_activities',{from:'2026-12-01'});
+    assert.deepEqual(filtered.data.accounts[0].activity,[]);
+    assert.equal(filtered.data.freshness.cached,false);
+    assert.equal(events(),'opened\n');
+    const snap = await invoke('sarwa_snapshot');
+    assert.equal(snap.status,'partial');
+    assert.equal(snap.freshness,undefined);
+    assert.equal((await invoke()).data.freshness.cached,false);
+    assert.equal((await command(['disconnect'])).status,'disconnected');
+    assert.equal(events(),'opened\nclosed\n');
+    const revoked = await invoke();
+    assert.equal(revoked.error.reason,'permission_required');
+    assert.equal(revoked.data,null);
+    await command(['login'],fixture);
+    const reconnected = await invoke();
+    assert.equal(reconnected.data.freshness.cached,false);
+    assert.notEqual(reconnected.data.accounts[0].id,first.data.accounts[0].id);
+    assert.equal(events(),'opened\nclosed\nopened\n');
+  } finally {
+    await client.close();
+    await command(['disconnect']);
+  }
+});
+
+test('a failed refresh clears the last response and never serves stale financial data', async () => {
+  await command(['login'],{TEST_PAGE:'cards'});
+  const client = new Client({name:'expiry',version:'1'});
+  const transport = new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--tools','sarwa_list_accounts'],
+    env:{...env,TEST_PAGE:'cards',TEST_LIFETIME:join(home,'expiry-browser')},stderr:'pipe'});
+  const get = async (args={}) => (await client.callTool({name:'sarwa_list_accounts',arguments:args})).structuredContent;
+  try {
+    await client.connect(transport);
+    assert.equal((await get()).status,'partial');
+    writeFileSync(join(home,'expire'),'expired');
+    for (const args of [{refresh:true},{}]) {
+      const result = await get(args);
+      assert.equal(result.error.reason,'sign_in_required');
+      assert.equal(result.data,null);
+    }
+  } finally {
+    rmSync(join(home,'expire'),{force:true});
+    await client.close();
+    await command(['disconnect']);
+  }
+});
+
+test('one-shot CLI refresh is explicit and never accepted by unrelated commands', async () => {
+  const fixture = {TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  try {
+    const fresh = await command(['accounts','list','--refresh'],fixture);
+    assert.equal(fresh.data.freshness.cached,false);
+    for (const args of [['accounts','list','--refresh','--refresh'],['demo','--refresh'],
+        ['paper','accounts','list','--refresh'],['accounts','list','--refresh','false']]) {
+      assert.equal((await command(args,fixture)).status,'blocked');
+    }
+  } finally { await command(['disconnect']); }
+});
+
+test('terminal output guides first use while pipes, schemas and explicit JSON stay machine-readable', async () => {
+  const fixture = {TEST_PAGE:'cards',TEST_TTY:'1'};
+  const tty = (...args) => command(args,fixture);
+  const blocked = await tty('accounts','list');
+  assert.equal(blocked.code,1);
+  assert.match(blocked.err,/opensarwa login/);
+  assert.equal(blocked.out,'');
+  const check = await tty('verify');
+  assert.match(check.out,/Trade.*matched/i);
+  assert.match(check.out,/closed/i);
+  assert.doesNotMatch(check.out,/XYZ|USD|\$|\.00/);
+  try {
+    const login = await tty('login');
+    assert.match(login.out+login.err,/Connected/);
+    assert.doesNotMatch(login.out,/unchecked/);
+    const table = await tty('accounts','list');
+    assert.match(table.out,/Ownership.*Balance/);
+    assert.match(table.out,/unverified/);
+    assert.match(table.out,/51.00 USD/);
+    assert.equal(JSON.parse((await tty('accounts','list','--format','json')).out).status,'partial');
+    assert.equal(JSON.parse((await tty('positions','list','--schema')).out).input.properties.refresh.type,'boolean');
+    assert.equal((await command(['accounts','list'],{TEST_PAGE:'cards'})).status,'partial');
+    assert.match((await tty('disconnect')).out,/Disconnected/);
+  } finally { await command(['disconnect']); }
+});
+
+test('script client isolates returned values, closes the idle browser and never extends freshness on a hit', async () => {
+  const lifetime = join(home,'client-lifetime');
+  const visits = join(home,'client-visits');
+  const fixture = {TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  const script = `
+    import { createClient } from 'opensarwa';
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const client = createClient();
+    const events = () => readFileSync(process.env.TEST_LIFETIME,'utf8').trim().split('\\n');
+    assert.equal((await client.listAccounts({refresh:'yes'})).error.reason,'invalid_arguments');
+    const first = await client.listAccounts();
+    const id = first.data.accounts[0].id;
+    first.data.accounts[0].balance.amount = '999';
+    const second = await client.listAccounts();
+    assert.equal(second.data.accounts[0].balance.amount,'51.00');
+    assert.equal(second.data.freshness.cached,true);
+    assert.equal(second.data.retrieved_at,first.data.retrieved_at);
+    const [details,pos,eventsList] = await Promise.all([
+      client.getAccount({account:id}),
+      client.listPositions({account:id}),
+      client.listActivities({account:id,limit:1})
+    ]);
+    assert.equal(details.data.account.id,id);
+    assert.equal(pos.data.accounts[0].positions_reconciled,true);
+    assert.equal(eventsList.data.accounts[0].activity.length,1);
+    assert.deepEqual(events(),['opened']);
+    for (let i=0; i<65 && events().length<2; i++) await delay(200);
+    assert.deepEqual(events(),['opened','closed']);
+    const next = await client.listActivities({account:id,limit:1});
+    assert.equal(next.data.freshness.cached,false);
+    await client.close();
+    await client.close();
+    assert.deepEqual(events(),['opened','closed','opened','closed']);
+    assert.equal((await client.listAccounts()).error.reason,'client_closed');
+  `;
+  try {
+    const child = spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',script],{
+      env:{...env,...fixture,TEST_LIFETIME:lifetime,TEST_LOG:visits},timeout:25_000
+    });
+    let error = '';
+    child.stderr.on('data', chunk => error += chunk);
+    const [status] = await once(child,'close');
+    assert.equal(status,0,error);
+    assert.equal(readFileSync(visits,'utf8').match(/\/home\n/g).length,5);
+    assert.equal(existsSync(join(directory,'idle')),false);
+    assert.equal(existsSync(join(directory,'busy')),false);
+  } finally { await command(['disconnect']); }
+});
+
+test('a stalled dashboard read times out, closes Chromium and frees the profile',async () => {
+  const fixture = {TEST_PAGE:'cards'};
+  const log = join(home,'timeout-browser');
+  await command(['login'],fixture);
+  try {
+    const result = await command(['accounts','list'],{...fixture,TEST_READ_STALL:'1',TEST_LIFETIME:log});
+    assert.equal(result.error.reason,'timeout');
+    assert.equal(result.data,null);
+    assert.equal(readFileSync(log,'utf8'),'opened\nclosed\n');
+    assert.equal((await command(['accounts','list'],fixture)).status,'partial');
+  } finally {await command(['disconnect']);}
+});
+
+test('unreconciled holdings are checked again even on an immediate repeat',async () => {
+  const fixture = {TEST_PAGE:'cards'};
+  const visits = join(home,'mismatch-visits');
+  await command(['login'],fixture);
+  const client = new Client({name:'reconciliation',version:'1'});
+  const transport = new StdioClientTransport({command:process.execPath,
+    args:[...prefix,'mcp','--tools','sarwa_list_positions'],
+    env:{...env,...fixture,TEST_LOG:visits,TEST_TIMING:'mismatch'},stderr:'pipe'});
+  try {
+    await client.connect(transport);
+    for (let i=0; i<2; i++) {
+      const answer = await client.callTool({name:'sarwa_list_positions',arguments:{}});
+      assert.equal(answer.structuredContent.data.accounts[0].reconciliation,'mismatch');
+      assert.equal(answer.structuredContent.data.freshness.cached,false);
+    }
+    assert.equal(readFileSync(visits,'utf8'),'/home\n/trade\n/home\n'.repeat(2));
+  } finally {
+    await client.close();
+    await command(['disconnect']);
+  }
 });

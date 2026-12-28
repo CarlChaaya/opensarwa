@@ -10,13 +10,17 @@ Use a private OS account on a computer you control. Enter sign-in details and ve
 
 ## Storage and revocation
 
-Use `opensarwa verify --confirm-permission` for a one-time check. It uses a [nonpersistent browser context](https://playwright.dev/docs/api/class-browsercontext) without reading or updating an approved profile. It returns verification results only. On macOS, cancel an unexpected Keychain prompt and avoid [resetting your default Keychain](https://support.apple.com/en-euro/guide/keychain-access/kyca2429/mac).
+Interactive `opensarwa login` and `opensarwa verify` install the matching Playwright Chromium build if it is missing. No agent tool can start a download or a login. Use `opensarwa verify` for a one-time check in a [nonpersistent browser context](https://playwright.dev/docs/api/class-browsercontext). It leaves any approved profile alone and returns verification results only. On macOS, cancel an unexpected Keychain prompt and avoid [resetting your default Keychain](https://support.apple.com/en-euro/guide/keychain-access/kyca2429/mac).
 
 The private directory `~/.opensarwa` contains an approval, inventory fingerprint, alias key, operation lock and a dedicated Chromium profile. Chromium can retain session material and site caches. Reauthorization stages a fresh profile in the inactive slot (`browser` or `browser-next`). A successful approval atomically changes the active slot. A cancelled replacement discards the staged profile. A process interruption can leave an inactive slot until cleanup.
 
 Keep the directory outside backups, synchronization, project files and logs. Stop using the connector and run `opensarwa disconnect` when access should end. Local disconnect removes both slots, including interrupted setup state. Sign out or revoke the session with the provider separately.
 
-CLI output and MCP results can contain private financial data. Use an approved host, restrict the available tools and disable logging of results. The reader keeps no balance history, traces, screenshots or page dumps. It never takes a custom URL or selector. Errors use fixed descriptions. The host and terminal can independently record what they receive.
+MCP servers and Node.js clients created with `createClient()` can reuse their most recent validated answer for up to 10 seconds. A cache hit rechecks the local approval. Changes at the provider, including sign-out and changes to the account list, can go undetected during that window. Use `refresh: true` to recheck the dashboard and inventory. Errors discard the previous answer. Other commands and filters trigger a new read. The legacy snapshot is always fetched afresh.
+
+Between requests the browser leaves the dashboard and waits on a blank page. A short-lived empty `idle` file signals that another process can request the browser to close. The profile remains locked until Chromium exits. Disconnect clears local access when it succeeds. If an active read returns `busy` to disconnect, let the read finish and retry disconnect.
+
+CLI output and MCP results can contain private financial data. Use an approved host, restrict the available tools and disable logging of results. The reader writes no balance history, traces, screenshots or page dumps. It never takes a custom URL or selector. Errors use fixed descriptions. The host and terminal can independently record what they receive.
 
 The paper broker uses synthetic data and the separate `~/.opensarwa-paper` directory. Persistent simulations record validated paper commands, including caller-supplied order IDs. Use synthetic IDs. Never put private identifiers, personal holdings or authentication information into a simulation. No simulation command can reach a trading provider.
 

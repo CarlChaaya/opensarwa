@@ -1,9 +1,23 @@
 import { accounts } from './accounts.js';
 import { details, positions, activities } from './reads.js';
+import { createReader } from './reader.js';
 
-export const listAccounts = accounts.call;
-export const getAccount = details.call;
-export const listPositions = positions.call;
-export const listActivities = activities.call;
+function methods(reader) {
+  return {
+    listAccounts:args => accounts.call(args,reader),
+    getAccount:args => details.call(args,reader),
+    listPositions:args => positions.call(args,reader),
+    listActivities:args => activities.call(args,reader)
+  };
+}
+
+// One-shot calls release the profile before returning. A client can reuse
+// one browser for a burst of reads and can always be closed explicitly.
+export const {listAccounts,getAccount,listPositions,listActivities} = methods();
+
+export function createClient() {
+  const reader = createReader();
+  return {...methods(reader),close:reader.close,[Symbol.asyncDispose]:reader.close};
+}
 export { demo } from './accounts.js';
 export { createPaperClient } from './paper.js';

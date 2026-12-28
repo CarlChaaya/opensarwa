@@ -26,17 +26,23 @@ test('offline package contains only distribution files and runs outside the sour
   assert.equal(pkg.private,true);
   const readme = readFileSync(join(root,'README.md'),'utf8');
   assert.ok(readme.includes('Give your AI agent access to Sarwa'));
-  assert.ok(readme.includes('/releases/download/v'+pkg.version+'/opensarwa-'+pkg.version+'.tgz'));
+  const quickStart = readme.split('## Connect your agent')[0];
+  assert.ok(quickStart.includes('npm install --global --ignore-scripts ~/Downloads/'+report.filename));
+  assert.match(quickStart,/^opensarwa login$/m);
+  assert.match(quickStart,/^opensarwa accounts list$/m);
+  assert.doesNotMatch(quickStart,/browser install|--confirm-permission/);
+  for (const app of ['claude','codex','vscode','cursor']) assert.ok(readme.includes('opensarwa config '+app+' --balances'));
   assert.doesNotMatch(readme, /docs\/API\.md|sarwa-live|\/Users\//);
   assert.equal(pkg.version,report.version);
   assert.equal(pkg.license,'MIT');
   symlinkSync(resolve('node_modules'),join(root,'node_modules'),'dir');
   const command = join(root,pkg.bin.opensarwa);
   const invoke = (...args) => execFileSync(command,args,{...options,cwd:home});
+  assert.equal(invoke('--version').toString().trim(),report.version);
   assert.equal(JSON.parse(invoke('demo')).data.source,'demo');
   assert.equal(JSON.parse(invoke('paper','accounts','list')).data.source,'paper');
   const result = execFileSync(process.execPath,['--input-type=module','-e',
-    'import {demo} from "opensarwa"; console.log((await demo()).data.source)'],{...options,cwd:root});
+    'import {demo,createClient} from "opensarwa"; const c=createClient(); await c.close(); console.log((await demo()).data.source)'],{...options,cwd:root});
   assert.equal(result.trim(),'demo');
   assert.equal(existsSync(join(home,'.opensarwa')),false);
 });

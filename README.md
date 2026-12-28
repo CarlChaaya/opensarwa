@@ -8,47 +8,59 @@
   <a href="#developer-reference"><b>Developers</b></a>
 </p>
 
-Ask your agent about your Sarwa accounts, or see the answers in Terminal.
+**OpenSarwa** gives your agent access to balances, holdings and recent transactions across your Sarwa accounts. You can also use it from Terminal or a Node.js script.
 
-> How much do I have across Trade, Invest and Save? Show each balance, its currency and when it was last updated.
+> How much do I have across Trade, Invest and Save? Show each balance, its currency and the valuation date if available.
 
-**OpenSarwa** runs on your computer. It reads balances, holdings and recent activity from the English Sarwa dashboard. **Real trades still happen in Sarwa.** [Paper trading](#paper-trading) uses simulated money. This is an independent project, unaffiliated with Sarwa.
+OpenSarwa runs on your computer and reads the English Sarwa dashboard. You sign in privately. Real orders still require Sarwa. [Paper trading](#paper-trading) uses simulated money. This project is independent of Sarwa.
 
 ## Quick start
 
-**1. Install once.** On macOS or Linux, install [Node.js LTS](https://nodejs.org/en/download) (22.12 or newer). It includes `npm`, which downloads OpenSarwa. Open Terminal (on a Mac, press **⌘ Space** and type **Terminal**), paste this block and press Return.
+**1. Install OpenSarwa.** On a Mac or Linux computer, install [Node.js LTS](https://nodejs.org/en/download) (22.12 or newer). Save `opensarwa-0.3.0-rc.1.tgz` in Downloads. Keep the file compressed.
+
+Open Terminal (on a Mac, press **⌘ Space** and type **Terminal**). Paste the following line and press Return.
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts \
-  https://github.com/CarlChaaya/opensarwa/releases/download/v0.2.0/opensarwa-0.2.0.tgz &&
-  ~/.local/bin/opensarwa browser install
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.3.0-rc.1.tgz
 ```
 
-The second command downloads **Chromium**. OpenSarwa opens it for sign-in and uses it privately for later reads. Your usual browser, default settings and existing logins stay as they are.
+<details>
+<summary>Where do I get the package?</summary>
+
+This guide covers the **0.3.0-rc.1** release candidate. Use the matching package supplied to you or [build it from source](#developer-reference). For published versions, choose the `.tgz` file under [Releases](https://github.com/CarlChaaya/opensarwa/releases) and follow the instructions for that version. If you have 0.2.0, use [its setup guide](https://github.com/CarlChaaya/opensarwa/blob/v0.2.0/README.md).
+
+</details>
 
 ## Use your Sarwa account
 
-**2. Sign in privately.** First check that your agreements allow automated reads, a saved sign-in on this computer and access by your chosen apps. Only proceed if you're authorized for every visible account. [Try sample accounts](#try-sample-accounts) if you're unsure.
+**2. Sign in once.** Check that your agreements allow automated reads, local sign-in storage and access by your chosen apps. If you're unsure, [try sample accounts](#try-sample-accounts) instead.
 
 ```sh
-~/.local/bin/opensarwa login --confirm-permission
+opensarwa login
 ```
 
-1. Check the new window is on [www.sarwa.co](https://www.sarwa.co/login). Enter your password and verification code **only there**.
-2. When all accounts appear, return to Terminal and press Return.
-3. Review the account list and ownership. Type `YES` and press Return to allow future reads while the sign-in lasts.
+- The first run downloads Chromium if needed. It leaves your default browser and existing logins alone.
+- In the new window, check the address is [www.sarwa.co](https://www.sarwa.co/login). Enter your password and verification code **only there**.
+- When all accounts appear, return to Terminal and press Return. Review the list and type `YES` only if you're authorized for every account.
 
-**“Ownership unverified”** means OpenSarwa recognized the product but couldn't verify whether the account is individual, joint or corporate. Version 0.2.0 shows this as “Trade (unknown)” or “Invest (unknown)”. Check each account against Sarwa. If you're unsure, close the window.
-
-**3. Check your balances.** Run this privately and compare the table with Sarwa. You can stop here if you're using Terminal only.
+**3. Check your balances.** Run this privately and compare the table with Sarwa.
 
 ```sh
-~/.local/bin/opensarwa accounts list --format table
+opensarwa accounts list
 ```
+
+You're ready. Future reads run in the background when requested. Run `opensarwa login` again if your session expires.
+
+<details>
+<summary>What does “ownership unverified” mean?</summary>
+
+OpenSarwa recognized the product but couldn't confirm whether it is an individual, joint or corporate account. Check the account in Sarwa before approving access. If you're unsure, close the window.
+
+</details>
 
 ## Connect your agent
 
-**4. Choose your app.** It must support local tools through the Model Context Protocol (MCP) on this computer. Start with balances. Your agent and its provider may see the results, so review their data handling before connecting.
+**Choose your app.** It must support local tools through the Model Context Protocol (MCP) on this computer. Start with balances. Your agent and its provider may receive financial data. Check their privacy settings before connecting.
 
 Run **one** command below. It prints the settings to copy into your app. OpenSarwa never edits the app for you.
 
@@ -56,7 +68,7 @@ Run **one** command below. It prints the settings to copy into your app. OpenSar
 <summary><b>Claude Desktop</b></summary>
 
 ```sh
-~/.local/bin/opensarwa config claude --balances
+opensarwa config claude --balances
 ```
 
 Open [Settings → Developer → Edit Config](https://modelcontextprotocol.io/docs/develop/connect-local-servers). Paste the output into an empty file. Already have tools? Add just the `opensarwa-balances` entry inside `mcpServers`.
@@ -67,7 +79,7 @@ Open [Settings → Developer → Edit Config](https://modelcontextprotocol.io/do
 <summary><b>Codex</b></summary>
 
 ```sh
-~/.local/bin/opensarwa config codex --balances
+opensarwa config codex --balances
 ```
 
 Append the printed block to `~/.codex/config.toml`. If you already have an `[mcp_servers.opensarwa-balances]` section, replace that section.
@@ -78,7 +90,7 @@ Append the printed block to `~/.codex/config.toml`. If you already have an `[mcp
 <summary><b>Cursor</b></summary>
 
 ```sh
-~/.local/bin/opensarwa config cursor --balances
+opensarwa config cursor --balances
 ```
 
 Open [user MCP settings](https://cursor.com/docs/context/mcp) in `~/.cursor/mcp.json`. Paste the output into an empty file or add the `opensarwa-balances` entry inside your existing `mcpServers`.
@@ -89,7 +101,7 @@ Open [user MCP settings](https://cursor.com/docs/context/mcp) in `~/.cursor/mcp.
 <summary><b>VS Code with Copilot</b></summary>
 
 ```sh
-~/.local/bin/opensarwa config vscode --balances
+opensarwa config vscode --balances
 ```
 
 Use the [global Copilot configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) at `~/.copilot/mcp-config.json`. Paste the output into an empty file or add the `opensarwa-balances` entry inside your existing `mcpServers`.
@@ -100,10 +112,12 @@ Use the [global Copilot configuration](https://code.visualstudio.com/docs/agents
 
 **Want holdings and transactions too?** Replace `--balances` with `--read` in your app's command, replace the previous settings and restart the app. Try asking *“Which holdings are visible in Trade? Does their value plus cash match the account balance?”*
 
+**Need the latest figure?** Ask your agent to refresh. It can reuse the last identical result for up to 10 seconds. A refresh makes a new dashboard request. Sarwa's own valuation date may be earlier.
+
 **To disconnect**, run the command below and remove the OpenSarwa entry from your app. This deletes OpenSarwa's saved sign-in and approval on this computer. Sarwa sessions elsewhere and data already shared with an agent are separate. See [Security and privacy](SECURITY.md).
 
 ```sh
-~/.local/bin/opensarwa disconnect
+opensarwa disconnect
 ```
 
 ## More ways to use OpenSarwa
@@ -112,11 +126,11 @@ Use the [global Copilot configuration](https://code.visualstudio.com/docs/agents
 <summary><strong>Check holdings and recent activity in Terminal</strong></summary>
 
 ```sh
-~/.local/bin/opensarwa positions list --format table
-~/.local/bin/opensarwa activities list --limit 5 --format table
+opensarwa positions list
+opensarwa activities list --limit 5
 ```
 
-These commands display private information. Use `~/.local/bin/opensarwa review` to compare it with the site. The review window has normal account rights. Close it when you finish. Reads run on request.
+These commands display private information. Use `opensarwa review` to compare it with the site. The review window has normal account rights. Close it when you finish. Reads run on request.
 
 **How to check the numbers.** The Home check compares the sum of the account balances with the dashboard total. The holdings check compares cash plus visible investments with the balance of each account separately. If the second check fails, use the verified dashboard balance and avoid summing holdings. Missing rows or amounts are unknown.
 
@@ -138,14 +152,14 @@ Invest and Trade have dedicated readers. Save variants and other products may ex
 <summary><strong>Check compatibility once without saving a sign-in</strong></summary>
 
 ```sh
-~/.local/bin/opensarwa verify --confirm-permission
+opensarwa verify
 ```
 
-On a Mac with Swift command line tools you can also use `~/.local/bin/opensarwa verify --guided` for on-screen prompts. Sign in privately. When all accounts appear, review access and confirm the list. **Check once** is the last click. Leave the browser alone while OpenSarwa checks balances, visible holdings and recent activity.
+On a Mac with Swift command line tools you can also use `opensarwa verify --guided` for on-screen prompts. Sign in privately. When all accounts appear, review access and confirm the list. **Check once** is the last click. Leave the browser alone while OpenSarwa checks balances, visible holdings and recent activity.
 
-The temporary session closes automatically. The command prints no account numbers, balances or transactions. Any existing saved sign-in stays unchanged.
+OpenSarwa checks holdings and activity in fresh tabs, then closes the temporary session. The check has a 90-second time limit after approval. The command prints no account numbers, balances or transactions. Any existing saved sign-in stays unchanged.
 
-`checked` means the check ran. Look for `matched` or `matched_after_refresh` for holdings. Review `mismatch`, `balance_changed` and `insufficient_evidence` privately before relying on a breakdown.
+In JSON output, `checked` means the check ran. Look for `matched` or `matched_after_refresh` for holdings. Review `mismatch`, `balance_changed` and `insufficient_evidence` privately before relying on a breakdown.
 
 </details>
 
@@ -154,17 +168,10 @@ The temporary session closes automatically. The command prints no account number
 <details>
 <summary><strong>Use fictional balances without signing in</strong></summary>
 
-Sample accounts and paper trading work without Chromium. If you skipped the quick start, install just OpenSarwa.
+After installing the package, try this without signing in. Sample accounts and paper trading work without Chromium.
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts \
-  https://github.com/CarlChaaya/opensarwa/releases/download/v0.2.0/opensarwa-0.2.0.tgz
-```
-
-Run the demo in Terminal.
-
-```sh
-~/.local/bin/opensarwa demo --format table
+opensarwa demo
 ```
 
 For an agent, use `--demo` in place of `--balances` in the app instructions above. A configuration command without a mode also defaults to demo.
@@ -185,13 +192,13 @@ OpenSarwa can simulate buying and selling. It cannot send, change or cancel a re
 Practice without signing in. A new simulation starts with **$10,000 in fictional cash**. The two synthetic instruments are `TEST` and `FUND`. Only a market step can trigger fills.
 
 ```sh
-~/.local/bin/opensarwa paper orders preview --account paper-usd --symbol TEST --side buy --qty 6.25 --type market
-~/.local/bin/opensarwa paper orders submit --account paper-usd --symbol TEST --side buy --qty 6.25 --type market --client-order-id example-1
-~/.local/bin/opensarwa paper market step
-~/.local/bin/opensarwa paper orders get --account paper-usd --id example-1 --format table
+opensarwa paper orders preview --account paper-usd --symbol TEST --side buy --qty 6.25 --type market
+opensarwa paper orders submit --account paper-usd --symbol TEST --side buy --qty 6.25 --type market --client-order-id example-1
+opensarwa paper market step
+opensarwa paper orders get --account paper-usd --id example-1
 ```
 
-In a fresh simulation, the first step fills five shares. Run `~/.local/bin/opensarwa paper market step` again to fill the remaining 1.25. Repeating the same submission with the same ID returns the existing order. You can also use `~/.local/bin/opensarwa config claude --paper` or the equivalent for your client.
+In a fresh simulation, the first step fills five shares. Run `opensarwa paper market step` again to fill the remaining 1.25. Repeating the same submission with the same ID returns the existing order. You can also use `opensarwa config claude --paper` or the equivalent for your client.
 
 **How prices, fees and order states work**
 
@@ -211,17 +218,18 @@ The CLI and paper MCP server share a journal in `~/.opensarwa-paper`. Only use s
 | Symptom | What to do |
 | --- | --- |
 | `npm: command not found` | Install Node.js LTS, then reopen Terminal. |
-| `opensarwa: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"` or use `~/.local/bin/opensarwa`. |
+| `opensarwa: command not found` | Reopen Terminal or run `export PATH="$(npm prefix -g)/bin:$PATH"`. |
+| Installation says `EACCES` | Try `npm install --global --prefix "$HOME/.local" --ignore-scripts ~/Downloads/opensarwa-0.3.0-rc.1.tgz` and then `export PATH="$HOME/.local/bin:$PATH"`. |
 | The agent cannot find the tool | Regenerate its configuration, check the selected mode and restart the app. Node upgrades can change paths. |
 | `permission_required` or `sign_in_required` | Sign in privately after checking permission. A configured profile alone cannot prove the session is valid. |
-| `browser_unavailable` | Run `~/.local/bin/opensarwa browser install`, then `~/.local/bin/opensarwa doctor`. Linux may also require [Playwright system libraries](https://playwright.dev/docs/browsers#install-system-dependencies). |
-| macOS displays “Keychain Not Found” | Choose **Cancel**. Do not reset your Keychain. Use `~/.local/bin/opensarwa verify --guided` for a temporary check. Persistent login requires a working OS credential store. |
+| `browser_unavailable` | Run `opensarwa browser install`, then `opensarwa doctor`. Linux may also require [Playwright system libraries](https://playwright.dev/docs/browsers#install-system-dependencies). |
+| macOS displays “Keychain Not Found” | Choose **Cancel**. Do not reset your Keychain. Use `opensarwa verify --guided` for a temporary check. Persistent login requires a working OS credential store. |
 | `busy` | Wait for the other operation to finish and close any review window. |
 | `rate_limited` or `timeout` | Pause requests and check connectivity. Avoid automatic retries. |
 | `inventory_changed` or `duplicate_account` | Check for renamed, added or indistinguishable accounts. Repeat approval only after verifying ownership. |
 | `balance_mismatch`, `unverified_layout` or `unverified_address` | Stop and compare the intended English dashboard privately. Never share screenshots or credentials. |
 
-To uninstall, disconnect first, remove agent settings, then run `npm uninstall --global --prefix "$HOME/.local" opensarwa`. The separate paper book can be archived independently.
+To uninstall, disconnect first, remove agent settings, then run `npm uninstall --global opensarwa` (include `--prefix "$HOME/.local"` if you used it at install time). The separate paper book can be archived independently.
 
 </details>
 
@@ -230,27 +238,33 @@ To uninstall, disconnect first, remove agent settings, then run `npm uninstall -
 <details>
 <summary><strong>Node.js library and API contracts</strong></summary>
 
-Use the pinned release to install the library in your project.
+Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.2.0/opensarwa-0.2.0.tgz
+npm install --ignore-scripts ~/Downloads/opensarwa-0.3.0-rc.1.tgz
 ```
 
+After interactive login, use `listAccounts()` for a single call. For a series of requests, use `createClient()` and close it when finished.
+
 ```js
-import { demo, listAccounts, listPositions, createPaperClient } from 'opensarwa';
+import { createClient } from 'opensarwa';
 
-const sample = await demo();
-const paper = createPaperClient(); // Isolated in memory
-const account = await paper.listAccounts();
+const client = createClient();
+try {
+  const result = await client.listAccounts();
+  if (result.status === 'blocked') throw new Error(result.error.message);
 
-// After interactive approval, request only the data you need.
-const result = await listAccounts();
-if (result.status === 'partial') {
   const trade = result.data.accounts.find(a => a.type === 'trade');
   if (trade) {
-    const holdings = await listPositions({ account: trade.id });
-    // Check status, coverage and positions_reconciled before consuming.
+    const holdings = await client.listPositions({ account: trade.id, refresh: true });
+    if (holdings.status === 'blocked') throw new Error(holdings.error.message);
+    const account = holdings.data.accounts[0];
+    if (!account.positions_reconciled) {
+      console.warn('Check holdings and cash in Sarwa before adding them.');
+    }
   }
+} finally {
+  await client.close();
 }
 ```
 
@@ -260,6 +274,12 @@ if (result.status === 'partial') {
 | `accounts get --account ID` | `getAccount({account})` | `sarwa_get_account` |
 | `positions list` | `listPositions({account})` | `sarwa_list_positions` |
 | `activities list` | `listActivities({account, from, to, limit})` | `sarwa_list_activities` |
+
+**Freshness and scope.** The CLI prints tables in Terminal and JSON when piped. Append `--format json` for explicit JSON. Standalone CLI commands and top-level Node.js functions make fresh reads. An MCP server or `createClient()` can reuse one validated response in memory for up to 10 seconds. The command, account and filters must match. The browser closes after 10 seconds of inactivity. No scheduled polling or hosted service is involved.
+
+- `data.freshness.cached` indicates reuse. `age_ms` is the age of a reused result, zero on a new read. `retrieved_at` stays unchanged on a cache hit. `valuation_time` is the provider's timestamp when shown.
+- Use `refresh: true` in Node.js or MCP, or `--refresh` in the CLI, for a new read. Failed refreshes never fall back to a previous result. Unreconciled holdings always trigger another read.
+- During a burst, one browser handles requests in order. Disconnect or a new login can reclaim an idle session. An active operation may return `busy` to a second process.
 
 Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs persist within an approval and rotate on reauthorization. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
 
@@ -273,8 +293,6 @@ Use `createPaperClient({persistent:true})` for the CLI's simulation. The client 
 
 <details>
 <summary><strong>Run an MCP server directly or contribute</strong></summary>
-
-If you installed the release above, add its directory to this Terminal session with `export PATH="$HOME/.local/bin:$PATH"`.
 
 ```sh
 opensarwa mcp --demo
@@ -290,10 +308,10 @@ From a source checkout, install dependencies and Chromium once. The tests then r
 npm ci --ignore-scripts
 npx --no-install playwright install chromium
 npm test --offline
-npm pack --dry-run --ignore-scripts --offline
+npm pack --ignore-scripts --offline
 ```
 
-Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.3.0-rc.1.tgz`. Move it to Downloads for the quick start. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

@@ -16,7 +16,13 @@ const failure = z.strictObject({
 
 // A top-level object lets the MCP SDK advertise an output schema, including
 // the structured error case validated by clients even when isError is true.
-export function operation({command, name, description, params = input({}), data, execute, partial = true}) {
+export function operation({command, name, description, params = input({}), data, execute, partial = true, dashboard = false}) {
+  if (dashboard) {
+    params = params.safeExtend({
+      refresh:z.boolean().optional().describe('Force a new dashboard read. Otherwise a result up to 10 seconds old may be reused.')
+    });
+    data = data.extend({freshness:z.strictObject({cached:z.boolean(),age_ms:z.int().nonnegative()})});
+  }
   const success = partial ? 'partial' : 'ok';
   const output = z.strictObject({
     schema_version:z.literal(1),
@@ -31,15 +37,22 @@ export function operation({command, name, description, params = input({}), data,
         {properties:{status:{const:'blocked'},data:{type:'null'},error:{type:'object'}}}
       ]
     });
-  async function call(args = {}) {
+  async function call(args = {}, session) {
     const result = await run(async () => {
       const parsed = params.safeParse(args);
       if (!parsed.success) throw new Blocked('invalid_arguments');
-      const checked = output.safeParse({
-        schema_version:1, status:success, data:await execute(parsed.data), error:null
-      });
-      if (!checked.success) throw new Blocked('invalid_result');
-      return checked.data;
+      async function perform(read) {
+        const body = await execute(parsed.data,read);
+        if (dashboard) body.freshness = {cached:false,age_ms:0};
+        const checked = output.safeParse({
+          schema_version:1, status:success, data:body, error:null
+        });
+        if (!checked.success) throw new Blocked('invalid_result');
+        return checked.data;
+      }
+      if (!dashboard || !session) return perform();
+      const {refresh,...filters} = parsed.data;
+      return session.request(JSON.stringify([command,filters]),refresh,perform);
     });
     if (result.status !== 'blocked') return result;
     const {reason, message} = result;

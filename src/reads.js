@@ -30,14 +30,14 @@ function origin(a, result) {
 }
 
 export const details = operation({
-  command:'accounts get', name:'sarwa_get_account', params:input({account:id}),
+  dashboard:true, command:'accounts get', name:'sarwa_get_account', params:input({account:id}),
   description:'Get one approved account by ID, including available cash measures and fees. Missing fields are unknown. Use accounts list for IDs.',
   data:z.strictObject({
     retrieved_at:z.iso.datetime(), source, home_earnings_reconciled:z.boolean().nullable(),
     account:account.extend({...financial,coverage,return_percent:decimal.nullable(),risk_out_of_seven:z.int().min(1).max(7).nullable()})
   }),
-  async execute({account}) {
-    const result = await readAccounts('details',account);
+  async execute({account},read = readAccounts) {
+    const result = await read('details',account);
     const [a] = result.accounts;
     const view = accountView(a,result);
     for (const field of detailFields) {
@@ -50,7 +50,7 @@ export const details = operation({
 });
 
 export const positions = operation({
-  command:'positions list', name:'sarwa_list_positions', params:input({account:id.optional()}),
+  dashboard:true, command:'positions list', name:'sarwa_list_positions', params:input({account:id.optional()}),
   description:'Read visible holdings and cash, optionally for one account ID. Report any mismatch or missing evidence. Never infer a total if positions_reconciled is not true.',
   data:z.strictObject({
     retrieved_at:z.iso.datetime(),
@@ -61,8 +61,8 @@ export const positions = operation({
       coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
     }))
   }),
-  async execute({account}) {
-    const result = await readAccounts('positions',account);
+  async execute({account},read = readAccounts) {
+    const result = await read('positions',account);
     return {retrieved_at:new Date().toISOString(), accounts:result.accounts.map(a => {
       const reconciliation = positionCheck(a);
       const matched = reconciliation === 'insufficient_evidence' ? null : reconciliation.startsWith('matched');
@@ -96,7 +96,7 @@ function activityView(a, result, {from,to,limit}) {
 }
 
 export const activities = operation({
-  command:'activities list', name:'sarwa_list_activities',
+  dashboard:true, command:'activities list', name:'sarwa_list_activities',
   params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
   description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. History is incomplete. Preserve indistinguishable rows.',
   data:z.strictObject({
@@ -109,8 +109,9 @@ export const activities = operation({
       })
     }))
   }),
-  async execute({account,...range}) {
-    const result = await readAccounts('activity',account);
+  async execute({account,from,to,limit},read = readAccounts) {
+    const range = {from,to,limit};
+    const result = await read('activity',account);
     return {retrieved_at:new Date().toISOString(),filters:range,
       accounts:result.accounts.map(a => activityView(a,result,range))};
   }

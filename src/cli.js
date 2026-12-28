@@ -4,23 +4,33 @@ import { accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
 import { details, positions, activities } from './reads.js';
 import { paperOperations } from './paper.js';
-import { table } from './table.js';
+import { table, verificationTable } from './table.js';
 import { run } from './errors.js';
 import { Blocked } from './values.js';
 import { z } from 'zod';
 import pkg from '../package.json' with {type:'json'};
 
 const operations = [accounts, details, positions, activities];
-const help = `opensarwa demo --format table
+const help = `OpenSarwa
+
+  opensarwa login                         Sign in privately and approve account access
+  opensarwa accounts list                 Check visible balances
+  opensarwa disconnect                    Remove the saved sign-in and approval
+
+On first sign-in, OpenSarwa downloads Chromium if needed. Use opensarwa
+verify for a one-time check or opensarwa demo for sample data.
+Account reads display tables in Terminal and JSON when piped.
+
+opensarwa demo --format table
 opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper]
 opensarwa browser install [--dry-run]
-opensarwa verify --guided | verify --confirm-permission
+opensarwa verify [--guided | --confirm-permission]
 opensarwa mcp --demo
 opensarwa accounts list [--format table | --schema]
 opensarwa accounts get --account <id>
 opensarwa positions list [--account <id>]
 opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
-opensarwa demo [--format table] | doctor | status | login --guided | login --confirm-permission | review | snapshot | disconnect
+opensarwa doctor | status | login [--guided | --confirm-permission] | review | snapshot | disconnect
 opensarwa mcp [--tools sarwa_list_accounts,sarwa_list_positions]
 opensarwa paper accounts list | paper accounts get --account paper-usd
 opensarwa paper orders preview | submit | get | list | cancel | replace
@@ -36,11 +46,14 @@ Review opens an interactive browser. Disconnect removes approval and the profile
 
 function parseOptions(op, args) {
   const input = Object.create(null);
-  for (let i = 0; i < args.length; i += 2) {
-    const flag = args[i], value = args[i+1];
-    if (!/^--[a-z]+(-[a-z]+)*$/.test(flag) || !value || value.startsWith('--')) throw new Blocked('invalid_command');
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (!/^--[a-z]+(-[a-z]+)*$/.test(flag)) throw new Blocked('invalid_command');
     const key = flag.slice(2).replaceAll('-','_');
     if (!Object.hasOwn(op.params.shape,key) || Object.hasOwn(input,key)) throw new Blocked('invalid_command');
+    if (key === 'refresh') { input.refresh = true; continue; }
+    const value = args[++i];
+    if (!value || value.startsWith('--')) throw new Blocked('invalid_command');
     input[key] = key === 'limit' && /^\d{1,3}$/.test(value) ? Number(value) : value;
   }
   return input;
@@ -49,6 +62,7 @@ function parseOptions(op, args) {
 function usage(op,paper) {
   const shape = z.toJSONSchema(op.params,{io:'input'});
   const options = Object.entries(shape.properties).map(([name,schema]) => {
+    if (name === 'refresh') return '[--refresh]';
     const flag = '--' + name.replaceAll('_','-');
     const values = schema.enum?.join('|') ?? schema.const ?? schema.format ?? schema.type;
     const part = flag + ' <' + values + '>';
@@ -75,10 +89,13 @@ async function dispatch(args) {
   if (paper) throw new Blocked('invalid_command');
   if (args[0] === 'orders') throw new Blocked(['list','get'].includes(args[1]) ? 'unsupported_view' : 'live_trading_unavailable');
   if (args[0] === 'portfolio' && args[1] === 'history') throw new Blocked('unsupported_view');
-  if (args.length === 2 && args[0] === 'login' && args[1] === '--guided') return login(true);
-  if (args.length === 2 && args[0] === 'login' && args[1] === '--confirm-permission') return login();
-  if (args.length === 2 && args[0] === 'verify' && ['--guided','--confirm-permission'].includes(args[1])) {
-    return verify(args[1] === '--guided');
+  if (['login','verify'].includes(args[0]) &&
+      (args.length === 1 || (args.length === 2 && ['--guided','--confirm-permission'].includes(args[1])))) {
+    const guided = args[1] === '--guided';
+    if (args[0] === 'verify') return verify(guided);
+    const result = await login(guided);
+    process.stderr.write('Connected. Check your balances with opensarwa accounts list\n');
+    return result;
   }
   if (args.length === 1) {
     if (args[0] === 'demo') return demo();
@@ -87,7 +104,6 @@ async function dispatch(args) {
     if (args[0] === 'review') return review();
     if (args[0] === 'snapshot') return snapshot();
     if (args[0] === 'disconnect') return disconnect();
-    if (args[0] === 'login') throw new Blocked('permission_required');
   }
   throw new Blocked('invalid_command');
 }
@@ -115,13 +131,27 @@ async function main(args) {
     return;
   }
   const formatted = args.at(-2) === '--format';
-  if (formatted && (!['json','table'].includes(args.at(-1)) ||
-      !['accounts','positions','activities','demo','paper'].includes(args[0]))) throw new Blocked('invalid_command');
+  if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
+      (args.at(-1) === 'table' && !['accounts','positions','activities','demo','paper'].includes(args[0])))) {
+    throw new Blocked('invalid_command');
+  }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);
-  if (formatted && result.data && args.at(-1) === 'table') return table(result.data);
+  if (result.data && (formatted ? args.at(-1) === 'table' : process.stdout.isTTY)) return table(result.data);
+  if (!formatted && process.stdout.isTTY) {
+    if (args[0] === 'login') return;
+    if (args[0] === 'verify') return verificationTable(result);
+    if (args[0] === 'disconnect') return 'Disconnected. Local sign-in and approval removed.';
+    if (args[0] === 'status') return result.status === 'configured'
+      ? 'Sign-in saved. Run opensarwa accounts list to check the session.'
+      : 'Disconnected. Run opensarwa login to connect.';
+  }
   return result;
 }
 
-const result = await run(() => main(process.argv.slice(2)));
+const args = process.argv.slice(2);
+const result = await run(() => main(args));
 if (result?.status === 'blocked') process.exitCode = 1;
-if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result));
+if (result?.status === 'blocked' && process.stdout.isTTY && args.at(-2) !== '--format') {
+  const error = result.error ?? result;
+  console.error(error.message + ' (' + error.reason + ')');
+} else if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result));

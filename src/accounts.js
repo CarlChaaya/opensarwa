@@ -52,9 +52,9 @@ export function accountList(result) {
 }
 
 export const accounts = operation({
-  command:'accounts list', name:'sarwa_list_accounts', data:overview,
+  dashboard:true, command:'accounts list', name:'sarwa_list_accounts', data:overview,
   description:'List visible authorized accounts, IDs, balances and valuation dates in one overview read. Overall balance is the reconciled dashboard figure. Coverage may be partial.',
-  execute:async () => accountList(await readAccounts('accounts'))
+  execute:async (_,read = readAccounts) => accountList(await read('accounts'))
 });
 
 export const demoOperation = operation({
