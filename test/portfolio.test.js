@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { readDashboard } from '../src/dashboard.js';
 import { readPortfolio } from '../src/portfolio.js';
 import { investHome } from './fixtures.js';
-import { reconcilePositions } from '../src/values.js';
+import { comparePositions, reconcilePositions } from '../src/values.js';
 
 const home = 'https://www.sarwa.co/home?initial=false';
 const key = 'synthetic';
@@ -88,6 +88,19 @@ test('detailed position checks handle precision and currency without conversion'
   assert.equal(reconcilePositions(a,true),false);
   a.cash.currency = 'USD';
   assert.equal(reconcilePositions(a,true),null);
+});
+
+test('signed position differences retain exact display precision without converting currencies or editing balances', () => {
+  const usd = amount => ({amount,currency:'USD'});
+  const row = {balance:usd('9007199254740993.14'),cash:usd('-0.03'),
+    positions:[{market_value:usd('9007199254740993.169997')}]};
+  assert.deepEqual(comparePositions(row),{matched:true,difference:usd('0.000003')});
+  row.cash = usd('1.00');
+  assert.deepEqual(comparePositions(row),{matched:false,difference:usd('-1.029997')});
+  assert.equal(row.balance.amount,'9007199254740993.14');
+  for (const other of [{cash:null},{positions:null},{cash:{amount:'0',currency:'AED'}}]) {
+    assert.deepEqual(comparePositions({...row,...other}),{matched:null,difference:null});
+  }
 });
 
 test('Invest only opens panels required by the selected operation', async () => {

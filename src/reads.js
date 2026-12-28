@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { account, accountView } from './accounts.js';
 import { decimal, id, input, money, operation, valuationTime, visibility } from './contracts.js';
 import { positionCheck, readAccounts } from './session.js';
+import { comparePositions } from './values.js';
 
 const source = z.enum(['home','dashboard','invest','trade']);
 const fields = ['cash','unsettled_cash','net_deposits','invested_value','buying_power','available_to_withdraw','fees','earnings'];
@@ -57,6 +58,7 @@ export const positions = operation({
     accounts:z.array(z.strictObject({
       ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
       positions_reconciled:z.boolean().nullable(),
+      balance_difference:money.nullable().describe('Displayed balance minus cash and visible holdings. A discrepancy is not a cash adjustment.'),
       reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
       coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
     }))
@@ -64,11 +66,11 @@ export const positions = operation({
   async execute({account},read = readAccounts) {
     const result = await read('positions',account);
     return {retrieved_at:new Date().toISOString(), accounts:result.accounts.map(a => {
-      const reconciliation = positionCheck(a);
-      const matched = reconciliation === 'insufficient_evidence' ? null : reconciliation.startsWith('matched');
+      const {matched,difference} = comparePositions(a);
+      const reconciliation = positionCheck(a,matched);
       return {
         id:a.alias, source:origin(a,result), valuation_time:a.valuation_time, cash:a.cash, balance:a.balance,
-        positions:a.positions, positions_reconciled:matched, reconciliation,
+        positions:a.positions, positions_reconciled:matched, reconciliation, balance_difference:difference,
         coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
       };
     })};

@@ -27,6 +27,10 @@ test('offline package contains only distribution files and runs outside the sour
   const readme = readFileSync(join(root,'README.md'),'utf8');
   assert.ok(readme.includes('Give your AI agent access to Sarwa'));
   const quickStart = readme.split('## Connect your agent')[0];
+  const url = 'https://github.com/CarlChaaya/opensarwa/releases/download/v'+pkg.version+'/'+report.filename;
+  assert.equal(quickStart.split('\n').find(line => line.startsWith('npm install ')),
+    'npm install --global --ignore-scripts '+url);
+  assert.ok(readme.includes('npm install --ignore-scripts '+url));
   assert.ok(quickStart.includes('npm install --global --ignore-scripts ~/Downloads/'+report.filename));
   assert.match(quickStart,/^opensarwa login$/m);
   assert.match(quickStart,/^opensarwa accounts list$/m);

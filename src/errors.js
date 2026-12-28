@@ -6,6 +6,7 @@ export const explanations = {
   unsupported_language: 'The reader supports English views. Check the language in your browser.',
   rate_limited: 'The site limited this request. Stop automatic retries and wait before reading again.',
   timeout: 'The approved page did not respond in time. Check connectivity before trying again.',
+  login_timeout: 'The Sarwa sign-in page did not load in time. If macOS shows Keychain Not Found, choose Cancel and leave the Keychain unchanged. Use opensarwa verify for a temporary check without a saved profile.',
   browser_unavailable: 'Chromium could not start. Run doctor and check for an active browser.',
   live_trading_unavailable: 'Live trading is unavailable. Only synthetic paper orders are supported.',
   unsupported_view: 'No verified dashboard reader exists for this operation.',

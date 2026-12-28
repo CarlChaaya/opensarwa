@@ -75,26 +75,32 @@ function cents(value) {
   return BigInt(whole + part.padEnd(2, '0'));
 }
 
-// Compare only displayed USD amounts. Allow half a cent of rounding per
-// position, cash and the balance, with no invented adjustment to any holding.
+// Compare the balance and all its components at one integer scale. Keep
+// the signed gap separate from the rounding decision, even on a match.
+export function comparePositions(account) {
+  const unknown = {matched:null,difference:null};
+  if (!account.positions?.length || !account.cash || !account.balance) return unknown;
+  const values = [account.balance,account.cash,...account.positions.map(p => p.market_value)];
+  if (values.some(v => !v || v.currency !== account.balance.currency)) return unknown;
+  const digits = values.map(v => Math.max(2,v.amount.split('.')[1]?.length ?? 0));
+  const places = Math.max(...digits);
+  const units = values.map(v => {
+    const [whole,part = ''] = v.amount.split('.');
+    return BigInt(whole + part.padEnd(places,'0'));
+  });
+  const gap = units.slice(1).reduce((total,n) => total - n,units[0]);
+  const magnitude = gap < 0n ? -gap : gap;
+  const tolerance = digits.reduce((total,d) => total + 10n ** BigInt(places - d),0n);
+  const raw = magnitude.toString().padStart(places+1,'0');
+  const amount = (gap < 0n ? '-' : '') + raw.slice(0,-places) + '.' + raw.slice(-places);
+  return {matched:2n*magnitude <= tolerance,difference:{amount,currency:account.balance.currency}};
+}
+
+// Preserve the original snapshot's USD-only contract.
 export function reconcilePositions(account, extended = false) {
+  if (extended) return comparePositions(account).matched;
   if (!account.positions?.length || !account.cash) return null;
   const amounts = [account.cash, ...account.positions.map(p => p.market_value)];
-  if (extended) {
-    const values = [account.balance,...amounts];
-    if (values.some(v => !v || v.currency !== account.balance.currency)) return null;
-    // Use a common integer scale, with at most half a cent of uncertainty
-    // for each amount and a tighter interval for more precise displays.
-    const digits = values.map(v => Math.max(2, v.amount.split('.')[1]?.length ?? 0));
-    const places = Math.max(...digits);
-    const units = values.map(v => {
-      const [whole, part = ''] = v.amount.split('.');
-      return BigInt(whole + part.padEnd(places, '0'));
-    });
-    const gap = units.slice(1).reduce((total, n) => total - n, units[0]);
-    const tolerance = digits.reduce((total, d) => total + 10n ** BigInt(places - d), 0n);
-    return 2n * (gap < 0n ? -gap : gap) <= tolerance;
-  }
   if ([account.balance, ...amounts].some(v => v?.currency !== 'USD')) return null;
   const gap = cents(account.balance.amount) - amounts.reduce((sum, v) => sum + cents(v.amount), 0n);
   return 2n * (gap < 0 ? -gap : gap) <= BigInt(amounts.length + 1);

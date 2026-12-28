@@ -135,6 +135,11 @@ test('plain login and verify provision missing Chromium only during interactive 
     assert.match(prompt,/opensarwa accounts list/);
   });
   assert.equal(connected.status,'configured');
+  const startup = await command(['login','--renew'],{TEST_PAGE:'timeout'});
+  assert.equal(startup.reason,'login_timeout');
+  assert.match(startup.message,/Cancel/);
+  assert.match(startup.message,/opensarwa verify/);
+  assert.equal((await command(['status'])).status,'configured');
   const cancelled = await command(['login','--renew'],{TEST_CONFIRM:'NO'});
   assert.equal(cancelled.reason,'approval_cancelled');
   assert.equal((await command(['accounts','list'],{TEST_PAGE:'cards'})).status,'partial');
@@ -528,6 +533,7 @@ test('positions handle delayed holdings and a changing Home value without disgui
       } else {
         const [a] = result.data.accounts;
         assert.equal(a.reconciliation,expected);
+        assert.deepEqual(a.balance_difference,{amount:timing === 'mismatch' ? '-1.00' : '0.00',currency:'USD'});
         assert.equal(a.positions_reconciled,timing !== 'mismatch');
         assert.equal(a.balance.amount,timing === 'updated' ? '52.00':'51.00');
         assert.equal(a.cash.amount,timing === 'late' ? '1.00':'2.00');

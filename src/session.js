@@ -166,7 +166,7 @@ function inventory(snapshot) {
 
 async function openPage(page, address) {
   const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:address === loginURL ? 45_000 : 30_000 }).catch(error => {
-    if (error.name === 'TimeoutError') throw new Blocked('timeout');
+    if (error.name === 'TimeoutError') throw new Blocked(address === loginURL ? 'login_timeout' : 'timeout');
     throw error;
   });
   if ([401, 403].includes(response?.status())) throw new Blocked('sign_in_required');
@@ -369,8 +369,7 @@ export async function withReader(work) {
   });
 }
 
-export function positionCheck(a) {
-  const matched = reconcilePositions(a,true);
+export function positionCheck(a,matched = reconcilePositions(a,true)) {
   if (matched === true) return a.rechecked ? 'matched_after_refresh' : 'matched';
   if (matched === false) return a.balanceChanged ? 'balance_changed' : 'mismatch';
   return 'insufficient_evidence';

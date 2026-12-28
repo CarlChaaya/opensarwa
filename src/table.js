@@ -52,6 +52,7 @@ export function table(data) {
       if ('positions' in a) {
         if (a.positions_reconciled === false) {
           lines.push('Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.');
+          lines.push('Balance minus cash and visible holdings  ' + display(a.balance_difference));
           if (a.reconciliation === 'balance_changed') lines.push('The balance changed during this read.');
         }
         if (a.reconciliation === 'matched_after_refresh') lines.push('Reconciled after a second overview check.');
