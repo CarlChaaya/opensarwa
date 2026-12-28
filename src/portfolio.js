@@ -33,15 +33,15 @@ function fields({mode, path}) {
   }
   const text = content.replace(/\s+/g,' ').trim();
   if (mode === 'stats') {
-    const stats = /Account Stats .*?Net Deposits ([-+]?)\s*\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\b.*?Portfolio Details/i.exec(text);
+    const stats = /Account Stats .*?Net Deposits ([-+]?)\s*\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?) .*?Portfolio Details/i.exec(text);
     if (stats) return { deposits:(stats[1] === '-' ? '-' : '') + stats[2].replaceAll(',', '') };
     return false;
   }
   if (mode === 'positions') {
-    const current = /Current positions (?:Current positions )?([A-Z]{1,6} .+?USD Cash \(in USD\) [\d.]+ ?% ?\| ?\$ ?[\d,.]+)(?: |$)/i.exec(text);
+    const current = /Current positions (?:Current positions )?([A-Z]{1,6}(?:[.-][A-Z]{1,2})? .+?USD Cash \(in USD\) [\d.]+ ?% ?\| ?\$ ?[\d,.]+)(?: |$)/i.exec(text);
     return current && current[1].includes('Market Value') ? { tokens:[current[1]] } : false;
   }
-  const rows = /Transactions (?:Transactions )?([A-Z][a-z]{2} \d{1,2}, \d{4} .+)/i.exec(text)?.[1];
+  const rows = /Transactions (?:Transactions )?([A-Z][a-z]{2} \d{1,2} *, \d{4} .+)/i.exec(text)?.[1];
   const dated = rows?.match(/^.+\$ ?[\d,.]+/)?.[0];
   return dated ? { tokens:[dated] } : false;
 }
@@ -95,7 +95,9 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     };
     if (scope === 'activity') return await transactions();
     await click('button', 'View details');
-    await page.waitForURL(url => url.pathname === portfolio, { timeout:4_000 });
+    // These panels navigate in the same document. Their own field checks
+    // establish readiness even if unrelated deferred scripts still run.
+    await page.waitForURL(url => url.pathname === portfolio, { timeout:4_000, waitUntil:'commit' });
     const current = check(page, portfolio);
     if (current.search !== source.search) throw new Blocked('inventory_changed');
     await click('tab', 'current_positions');
@@ -112,7 +114,7 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     }));
     if (active.length !== 1) return;
     await back.nth(active[0]).click({ timeout:3_000 });
-    await page.waitForURL(url => url.href === source.href, { timeout:4_000 });
+    await page.waitForURL(url => url.href === source.href, { timeout:4_000, waitUntil:'commit' });
     await transactions();
   } catch (error) {
     if (error.name !== 'TimeoutError') throw error;

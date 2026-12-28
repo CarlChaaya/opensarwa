@@ -97,6 +97,15 @@ export function visibleCashTotal(accounts) {
   return moneyAtScale(units.reduce((sum,n)=>sum+n,0n));
 }
 
+// Use only exact, independently labeled dollar figures from one Trade view.
+// Check the deposit basis against the approved Home card, never the holdings.
+export function tradeEquity(balance,earnings,netDeposits,totalReturn) {
+  const values=[balance,earnings,netDeposits,totalReturn];
+  if (!values.every(v=>v?.currency==='USD' && /^-?\d+(?:\.\d{1,2})?$/.test(v.amount))) return null;
+  const {units:[home,gain,net,profit],moneyAtScale}=scaledAmounts(values);
+  return home-gain===net ? moneyAtScale(net+profit) : null;
+}
+
 // Compare the balance and all its components at one integer scale. Keep
 // the signed gap separate from the rounding decision, even on a match.
 export function comparePositions(account) {

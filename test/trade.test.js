@@ -55,6 +55,159 @@ test('a busy Trade panel can take more than one poll to finish rendering', async
   assert.deepEqual(visits, [address]);
 });
 
+test('Trade heading and amount can have presentation wrappers without accepting chart numbers',async()=>{
+  const section='<section aria-label="Your Holdings">'+heading+row+'</section>';
+  const label='<div><h5>Account Balance</h5></div>';
+  async function current(header) {
+    await page.setContent('<main>'+header+section+'</main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  const price='<div><span>$</span><span>1,249.23</span></div>';
+  assert.deepEqual(await current(label+price),usd('1249.23'));
+  assert.deepEqual(await current('<div role="heading">Account Balance</div>'+price),usd('1249.23'));
+  for (const bad of ['<figure>'+price+'</figure>','<div>Historical</div>'+price,
+    '<div role="tooltip">'+price+'</div>',price+label+price,
+    '<div>$1,249.23<span style="opacity:0"> AED</span></div>']) {
+    assert.equal(await current(label+bad),undefined);
+  }
+});
+
+test('Trade heading accepts the first visible balance beside a hidden icon, ignoring performance controls',async()=>{
+  async function readPanel(extra) {
+    await page.setContent('<main><div><div><h2>Account balance</h2><span hidden>PRIVATE</span></div>'+
+      '<div>'+extra+'<span>$1,249.23</span><button>1D</button></div></div>'+
+      '<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  assert.deepEqual(await readPanel(''),usd('1249.23'));
+  for (const bad of ['<span>Last month</span>','<button>Net deposits</button>','<div role="tooltip">$10.00</div>']) {
+    assert.equal(await readPanel(bad),undefined);
+  }
+});
+
+test('Trade heading may precede an empty help control then a single amount',async()=>{
+  async function readPanel(tile) {
+    const header='<div><div><h3>Account balance</h3><span hidden>PRIVATE</span></div><div></div>'+
+      '<div><button aria-label="Help"><svg></svg></button>'+tile+'</div></div>';
+    await page.setContent('<main>'+header+'<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  assert.deepEqual(await readPanel('<div><span>$1,249.23</span></div>'),usd('1249.23'));
+  for (const fragment of ['<div>$1,249.23 AED</div>','<span>2024</span><span>$1,249.23</span>',
+    '<div><button>$1,249.23</button></div>','<div role="tooltip">$1,249.23</div>']) {
+    assert.equal(await readPanel(fragment),undefined);
+  }
+});
+
+test('Trade heading verifies a value immediately before its caption without choosing a matching chart value',async()=>{
+  async function readCaption(value,extra='') {
+    await page.setContent('<main><div>'+value+'<div><h5>Account Balance</h5><span hidden>PRIVATE</span></div>'+extra+
+      '</div><section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  const price='<div><span>$1,249.23</span></div>';
+  assert.deepEqual(await readCaption(price),usd('1249.23'));
+  assert.deepEqual(await readCaption(price.replace('249','250')),usd('1250.23'));
+  assert.equal(await readCaption(price,price),undefined);
+  assert.equal(await readCaption('<figure>'+price+'</figure>'),undefined);
+  assert.equal(await readCaption('<div>Daily change</div>'+price),undefined);
+});
+
+test('Trade heading with range controls has exactly one current amount outside charts',async()=>{
+  async function readCard(body) {
+    const card='<section><div><div><h4>Account balance</h4><i hidden></i></div></div>'+
+      '<div><button>1D</button><button>1W</button><button>1M</button></div>'+body+'</section>';
+    await page.setContent('<main>'+card+'<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  const value='<span>$1,250.23</span>';
+  assert.deepEqual(await readCard(value),usd('1250.23'));
+  for (const bad of ['<figure>'+value+'</figure>',value+value,'<span>Net deposits</span>'+value,
+    '<div role="tooltip">'+value+'</div>',value+'<span>AED</span>']) assert.equal(await readCard(bad),undefined);
+});
+
+test('Trade heading distinguishes the unsigned account value from the signed return and percent',async()=>{
+  async function readTile(note='',amount='<span>$1,251.12</span>') {
+    const card='<section><div><h4>Account balance</h4></div><button>1D</button>'+
+      '<div><span>(</span><span>0.17%</span><span>)</span><span>+$2.12</span></div>'+note+amount+'</section>';
+    await page.setContent('<main>'+card+'<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return (await readTrade(page,renderTimeout,false,usd('1249.23'))).tradeBalance;
+  }
+  assert.deepEqual(await readTile('<span>All time</span>'),usd('1251.12'));
+  for (const bad of ['<span>Deposits</span>','<span>03/01/25</span>','<span>€</span>',
+    '<span>$1249.23</span>','<div role="tooltip">Today</div>']) assert.equal(await readTile(bad),undefined);
+});
+
+test('Trade reconciliation keeps net deposits separate from displayed balance and uses only labelled earnings',async()=>{
+  async function fields(title,earnings,extra='') {
+    await page.setContent('<main><section><div><h4>Account balance</h4></div><div>Total return</div><div>+2.1 %</div>'+
+      '<div>'+title+'</div><div>'+earnings+'</div><div>Net deposits</div><div>$1,220.50</div>'+extra+
+      '</section><section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return readTrade(page,renderTimeout,false,usd('1200.00'));
+  }
+  const view=await fields('Total earnings','+$28.73');
+  assert.equal(view.tradeBalance,undefined);
+  assert.deepEqual(view.netDeposits,usd('1220.50'));
+  assert.deepEqual(view.earnings,usd('28.73'));
+  for (const bad of [['Daily earnings','+$28.73'],['Earnings','-$1.00 AED'],['Earnings','+$28.73','<div>Earnings</div>']]) {
+    assert.equal((await fields(...bad)).earnings,undefined);
+  }
+});
+
+test('Trade reconciliation distinguishes two money and percent pairs on the same balance card',async()=>{
+  async function fields(total,daily) {
+    await page.setContent('<main><section><h4>Account balance</h4><canvas></canvas><div>Total return</div><div>'+
+      total+'</div><div>Daily return</div><div>'+daily+'</div><div>Net deposits</div><div>$1,220.50</div></section>'+
+      '<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return readTrade(page,renderTimeout,false,usd('1249.23'),usd('28.73'));
+  }
+  const view=await fields('$28.73 (2.35%)','-$1.00 (-0.08%)');
+  assert.deepEqual(view.components,{net_deposits:usd('1220.50'),total_return:usd('28.73')});
+  assert.deepEqual(view.tradeBalance,usd('1249.23'));
+  for (const bad of [['2.35%','-$1.00 (-0.08%)'],['$28.73 (2.35%)','-$1.00 AED (-0.08%)'],
+    ['$28.73 (2.35%)','$1.00 (-0.08%)'],['-$28.73 (2.35%)','$1.00 (0.08%)']]) {
+    assert.equal((await fields(...bad)).tradeBalance,undefined);
+  }
+});
+
+test('Trade reconciliation reads an explicitly named account balance control and never takes daily return or deposits as equity',async()=>{
+  async function readPanel(balance) {
+    const stats='<div>Total return</div><span>11.84 %</span><span>Daily return</span><span>+$1.20</span>'+
+      '<span>Net deposits</span><div>$1,100.00</div>';
+    await page.setContent('<main><section><div><h4>Account balance</h4>'+balance+'</div>'+stats+
+      '</section><section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return readTrade(page,renderTimeout,false,usd('1249.23'));
+  }
+  const value='<div role="img" aria-label="Account balance: $1,249.23 USD">Balance</div>';
+  assert.deepEqual((await readPanel(value)).tradeBalance,usd('1249.23'));
+  for(const fragment of ['',value+value,value.replace('USD','AED'),value.replace('Account balance','Deposits'),
+    value.replace('role','hidden role'),value.replace('role','aria-hidden="true" role')]) {
+    const result=await readPanel(fragment);
+    assert.equal(result.tradeBalance,undefined);
+    assert.equal(result.earnings,undefined);
+  }
+});
+
+test('Trade reconciliation reads a visible noneditable dollar display beside its title independently of the return chart',async()=>{
+  async function shown(display) {
+    const card='<section><div><h4>Account balance</h4><span hidden>PRIVATE</span>'+display+'</div>'+
+      '<div>Total return</div><span>$149.23 (13.57%)</span><span>Daily return</span><span>+$1.20</span>'+
+      '<span>Net deposits</span><div>$1,100.00</div></section>';
+    await page.setContent('<main>'+card+'<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return readTrade(page,renderTimeout,false,usd('1249.23'));
+  }
+  const price='<input readonly value="$1,249.23">';
+  assert.deepEqual((await shown(price)).tradeBalance,usd('1249.23'));
+  for (const invalid of [price+price,price.replace('readonly',''),price.replace('readonly','hidden readonly'),
+    price.replace('readonly','readonly type="password"'),price.replace('readonly','readonly autocomplete="one-time-code"'),
+    price.replace('readonly','readonly aria-label="Net deposits"'),price.replace('$','AED '),
+    '<form>'+price+'</form>','<div role="tooltip">'+price+'</div>']) {
+    const view=await shown(invalid).catch(e=>e.message);
+    if (typeof view==='string') assert.equal(view,'sign_in_required');
+    else assert.equal(view.tradeBalance,undefined);
+  }
+});
+
 test('a Trade total above an explicit holdings heading must be unique and in the same main panel',async()=>{
   const label='<div><span>Portfolio value</span><h2>$1,249.23 USD</h2></div>';
   async function check(above,before='') {

@@ -119,3 +119,37 @@ test('Invest only opens panels required by the selected operation', async () => 
     assert.equal(!!account.positions,scope === 'positions');
   }
 });
+
+test('Invest accepts the same dotted stock symbols in its panel and position parser',async()=>{
+  const a=await setup(investHome.replace('XYZ','ABC.B'));
+  await readPortfolio(page,a,key,'positions');
+  assert.equal(a.positions?.[0].symbol,'ABC.B');
+  assert.equal(reconcilePositions(a),true);
+});
+
+test('Invest verifies a ready positions panel without waiting on unrelated deferred scripts',async()=>{
+  const tab=await browser.newPage({offline:true,serviceWorkers:'block'});
+  try {
+    await tab.route('**/*',route=>{
+      if (route.request().url()===home) return route.fulfill({contentType:'text/html',
+        body:investHome+'<script defer src="/delayed.js"></script>'});
+      // Keep the synthetic deferred script pending until the tab closes.
+    });
+    await tab.goto(home,{waitUntil:'commit'});
+    const a=(await readDashboard(tab,home,key,renderTimeout)).accounts[0];
+    await readPortfolio(tab,a,key,'positions');
+    assert.equal(reconcilePositions(a),true);
+  } finally {await tab.close();}
+});
+
+test('Invest net deposits preserve the whole displayed amount without matching a prefix',async()=>{
+  const a=await setup(investHome.replace('$225.00','$225.1234'));
+  await readPortfolio(page,a,key,'details');
+  assert.deepEqual(a.net_deposits,{amount:'225.1234',currency:'USD'});
+});
+
+test('Invest activity accepts a date split into visible month, day, comma and year',async()=>{
+  const a=await setup(investHome.replace('Feb 3, 2026','<span>Feb</span><span>3</span><span>,</span><span>2026</span>'));
+  await readPortfolio(page,a,key,'activity');
+  assert.deepEqual(a.activity?.map(row=>row.date),['2026-02-03','2026-02-03']);
+});

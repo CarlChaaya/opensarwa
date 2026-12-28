@@ -107,3 +107,25 @@ test('reports skipped activity and repeated rows without guessing history', asyn
   assert.equal(report.rows[0].indistinguishable,true);
   assert.doesNotMatch(JSON.stringify(report), /PRIVATE/);
 });
+
+test('mixed Trade activity preserves verified rows and counts unsupported rows once', async () => {
+  await page.goto(address);
+  const malformed = [dividend.replace('/24 ', '/25 '),buy.replace('-$2.77','+$2.77'),
+    buy.replace('0.12 shares','PRIVATE'),dividend.replace('+$0.01','AED 0.01'),
+    dividend.replace('>-<','>$9<')];
+  for (const invalid of malformed) {
+    await page.setContent(header+'<section>'+buy+invalid+dividend+'</section>');
+    const report=await readActivity(page,renderTimeout,true);
+    assert.equal(report.observed,3);
+    assert.equal(report.unsupported,1);
+    assert.deepEqual(report.rows.map(r=>r.kind),['Buy','Dividend']);
+    assert.doesNotMatch(JSON.stringify(report),/PRIVATE/);
+  }
+  // A five-row group is a container, not a sixth five-column transaction.
+  await page.setContent(header+'<div>'+buy.repeat(5)+'</div>');
+  const group=await readActivity(page,renderTimeout,true);
+  assert.equal(group.observed,5);
+  assert.equal(group.unsupported,0);
+  assert.equal(group.rows.length,5);
+  assert.ok(group.rows.every(item=>item.indistinguishable));
+});

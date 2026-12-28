@@ -998,15 +998,35 @@ test('portfolio with embedded rows honors the selected account and preserves rep
 test('verified in-app tabs serve holdings and activity from one load and ignore form lookalikes',async()=>{
   await command(['login'],{TEST_PAGE:'cards'});
   try {
-    for (const mode of ['nested','decoy']) {
+    for (const [mode,expected] of [
+      ['nested','/home\nclick\nclick\n'],
+      ['grouped','/home\nclick\nclick\n'],
+      ['hidden-peer','/home\nclick\n/trade/transactions\n'],
+      ['decoy','/home\n/trade\n/trade/transactions\n']
+    ]) {
       const visits=join(home,'nav-'+mode);
       const checked=await command(['verify','--saved'],{TEST_PAGE:'cards',TEST_TRADE_NAV:mode,TEST_LOG:visits});
       assert.equal(checked.status,'checked');
       assert.equal(checked.checks[0].activity,'visible');
       assert.equal(checked.checks[0].positions,'matched');
-      assert.equal(readFileSync(visits,'utf8'),mode==='nested'?'/home\nclick\nclick\n':'/home\n/trade\n/trade/transactions\n');
+      assert.equal(readFileSync(visits,'utf8'),expected);
     }
   }finally{await command(['disconnect']);}
+});
+
+test('background reads skip font downloads while loading stylesheets and scripts',async()=>{
+  const log=join(home,'font-visits');
+  const fixture={TEST_PAGE:'cards',TEST_FONTS:join(home,'font-fetch'),TEST_LOG:log};
+  await command(['login'],fixture);
+  try {
+    const {data}=await command(['accounts','list'],fixture);
+    assert.equal(data.overall_balance.amount,'51.00');
+    const requests=readFileSync(log,'utf8');
+    assert.match(requests,/reader\.css/);
+    assert.match(requests,/reader\.js/);
+    assert.match(requests,/reader\.woff2/);
+    assert.ok(!existsSync(fixture.TEST_FONTS));
+  } finally {await command(['disconnect']);}
 });
 
 test('a portfolio refresh cannot mix a new cash amount with an older limit or Home total',async()=>{
@@ -1024,4 +1044,54 @@ test('a portfolio refresh cannot mix a new cash amount with an older limit or Ho
     assert.equal(result.data.overall_balance.amount,a.balance.amount);
     assert.equal(readFileSync(visits,'utf8'),'/home\n/trade\nclick\n/home\n/trade\nclick\n');
   }finally{await command(['disconnect']);}
+});
+
+test('Home navigation rechecks Trade in the existing application with the same verified inventory',async()=>{
+  const log=join(home,'menu-refresh');
+  const fixture={TEST_PAGE:'cards',TEST_TRADE_NAV:'return',TEST_LOG:log};
+  await command(['login'],fixture);
+  try {
+    const result=await command(['positions','list'],fixture);
+    assert.equal(result.data.accounts[0].reconciliation,'matched_after_refresh');
+    assert.equal(result.data.accounts[0].balance.amount,'52.00');
+    const visits=readFileSync(log,'utf8').split('\n');
+    assert.equal(visits.filter(s=>s==='/home').length,1);
+    assert.equal(visits.filter(s=>s==='click').length,2);
+  } finally {await command(['disconnect']);}
+});
+
+test('a slow Trade view has a bounded wait and leaves an approved overview usable',async()=>{
+  const log=join(home,'panel-wait');
+  const fixture={TEST_PAGE:'cards',TEST_SLOW_PANEL:log};
+  await command(['login'],fixture);
+  try {
+    const {data}=await command(['portfolio'],fixture);
+    assert.ok(Number(readFileSync(log,'utf8'))<=12000);
+    assert.equal(data.accounts[0].reconciliation,'insufficient_evidence');
+    assert.equal(data.overall_balance.amount,'51.00');
+    assert.equal(data.visible_cash_total,null);
+  } finally {await command(['disconnect']);}
+});
+
+test('UI summary compares holdings with net deposits plus dollar total return, independently of Home and day return',async()=>{
+  const fixture={TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  try {
+    for (const [kind,amount,gap] of [['return','52.00','0.00'],['loss','48.00','-3.00'],['conflict','54.00','2.00'],
+        ['only-percent',null,'-1.00'],['other',null,'-1.00']]) {
+      const log=join(home,'metrics-'+kind);
+      const {data}=await command(['positions','list'],{...fixture,TEST_LOG:log,TEST_TIMING:'summary-'+kind});
+      const [a]=data.accounts;
+      assert.equal(a.balance_source,amount?'trade_components':'home');
+      assert.equal(a.balance.amount,amount ?? '51.00');
+      assert.equal(a.balance_difference.amount,gap);
+      assert.equal(a.positions_reconciled,kind==='return');
+      if (amount) {
+        assert.equal(a.home_balance.amount,'51.00');
+        assert.equal(a.trade_components.net_deposits.amount,'50.00');
+        assert.equal(readFileSync(log,'utf8').split('\n').filter(x=>x==='/home').length,1);
+        assert.match(table(data),/Net deposits plus total return/);
+      }
+    }
+  } finally {await command(['disconnect']);}
 });

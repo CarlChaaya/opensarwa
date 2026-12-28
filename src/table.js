@@ -25,14 +25,16 @@ function details(item) {
 }
 
 function reconciliationNotes(a) {
+  const fromTrade=a.trade_components ?
+    ['Net deposits plus total return  '+display(a.balance)+' · Home '+display(a.home_balance)] : [];
   if (a.positions_reconciled===false) {
-    const lines=['Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.',
+    const lines=[...fromTrade,'Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.',
       'Balance minus cash and visible holdings  '+display(a.balance_difference)];
     if (a.reconciliation==='balance_changed') lines.push('The balance changed during this read.');
     return lines;
   }
-  if (a.reconciliation==='matched_after_refresh') return ['Reconciled after a second overview check.'];
-  return [];
+  if (a.reconciliation==='matched_after_refresh') fromTrade.push('Reconciled after a second overview check.');
+  return fromTrade;
 }
 
 function missingLimits(a) {
@@ -42,6 +44,7 @@ const checkLimits='Trade limits unavailable. Open Total Cash in Sarwa Trade for 
 
 export function table(data) {
   if (data.source==='sarwa_trade') {
+    if (data.scope==='pending' && data.orders?.length===0) return 'No pending orders shown. This view excludes order history and recurring orders.';
     if (data.orders) return 'Sarwa Trade · Visible orders only\n'+records(data.orders)+'\nRefresh an order with opensarwa trade get --account '+data.account+' --id ORDER_ID';
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
       '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
@@ -70,7 +73,8 @@ export function table(data) {
     if (data.overall_balance) lines.push('Home balance  '+display(data.overall_balance));
     if (data.visible_cash_total) lines.push('Visible cash  '+display(data.visible_cash_total));
     for (const a of data.accounts) {
-      const balance=a.balance_source==='trade' ? 'Trade balance '+display(a.balance)+' · Home '+display(a.home_balance) :
+      const balance=a.trade_components ? 'Calculated balance '+display(a.balance) :
+        a.balance_source==='trade' ? 'Trade balance '+display(a.balance)+' · Home '+display(a.home_balance) :
         label(a.balance_source)+' balance '+display(a.balance);
       lines.push('',(a.variant ?? label(a.type))+' · '+a.id+' · '+balance+' · Cash '+display(a.cash));
       if (a.type==='trade') lines.push(missingLimits(a) ? checkLimits :

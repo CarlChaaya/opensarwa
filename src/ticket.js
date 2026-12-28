@@ -9,7 +9,7 @@ function inspect({step,order,original,diagnose=false}) {
     el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && el.getClientRects().length > 0;
   const find = (root,css) => [...root.querySelectorAll(css)].filter(visible);
   const text = el => el.innerText.trim().replace(/\s+/g,' ');
-  const title = 'h1,h2,h3,h4,[role=heading]';
+  const title = 'h1,h2,h3,h4,h5,h6,[role=heading]';
   if (window !== top || location.origin !== 'https://www.sarwa.co' ||
       !/^\/trade(?:\/|$)/.test(location.pathname) ||
       find(document,'input[type=password],input[autocomplete~="one-time-code" i],iframe[title*="captcha" i],[role=alert]').length ||
@@ -51,23 +51,68 @@ function inspect({step,order,original,diagnose=false}) {
   if (step==='review' && (!review || !final.length)) return false;
   if (!['review','commit','receipt','details','cancel','cancelResult'].includes(step)) {
     if (review || receipt || final.length) return invalid;
-    if (step==='orders') return match(find(root,'button,[role=tab],[role=button]').filter(el=>named(el,/^Orders$/i)));
-    if (step==='list') {
-      if (headings.filter(h=>/^Orders$/i.test(h)).length!==1) return false;
-      const orders=[],seen=new Set();
+    if (step==='orders') {
+      const tabs='button,[role=tab],[role=button]';
+      const tab=match(find(document,tabs).filter(el=>named(el,/^Orders$/i)));
+      if (!tab || tab.error) return tab;
+      if (tab.form || tab.closest('a,form') || tab.querySelector('button,input,a,select,textarea')) return invalid;
+      if (root.contains(tab)) return tab;
+      if (dialogs.length) return invalid;
+      if (tab.closest('nav,[role=navigation],[role=tablist]')) return tab;
+      let group=tab.parentElement;
+      for (let i=0;i<4 && group && group!==document.body;i++,group=group.parentElement) {
+        const peers=find(group,tabs);
+        if (peers.length>12 || group.contains(root) || group.querySelector('form')) break;
+        if (peers.some(el=>!el.closest('a,form') && named(el,/^Transactions$/i))) return tab;
+      }
+      return invalid;
+    }
+    if (step==='list' || step==='select') {
+      if (dialogs.length) return invalid;
+      const scoped=location.pathname==='/trade/orders';
+      const empty=headings.filter(h=>scoped ? /^(?:you have )?no pending orders(?: yet)?[.!]?$/i.test(h) : /^No orders$/i.test(h));
+      if (scoped) {
+        const tabs=find(document,'[role=tab]');
+        const active=tabs.filter(el=>el.matches('[aria-selected=true]'));
+        const pending=tabs.filter(el=>/^Pending Orders(?: ?Pending Orders| \(\d+\))?$/i.test(text(el)));
+        const recurring=tabs.filter(el=>/^Recurring Orders(?: ?Recurring Orders)?$/i.test(text(el)));
+        if (!pending.length) return false;
+        if (pending.length!==1 || recurring.length>1 || active.length>1 ||
+            pending[0].matches('[aria-selected=false]') || (active.length && active[0]!==pending[0])) return invalid;
+        // Tabs can render before their panel. Wait for pending-specific evidence.
+        if (!active.length && (!recurring.length || (!empty.length && !headings.some(h=>/^Pending Orders$/i.test(h))))) return false;
+        if (empty.length && /\([1-9]\d*\)/.test(text(pending[0]))) return invalid;
+      } else if (headings.filter(h=>/^Orders$/i.test(h)).length!==1) return false;
+      const reference=/^Order (?:details|ID|number)\b/i;
+      if (empty.length) {
+        const rows=find(document,'button,[role=button],[role=row],a,span,p,div').some(el=>
+          (el.childElementCount===0 || el.matches('button,[role=button],[role=row],a')) &&
+          (reference.test(text(el)) || reference.test(el.ariaLabel) || /^(?:Buy|Sell) [A-Z]{1,6}(?:[.-][A-Z]{1,2})?\b/.test(text(el))));
+        if (rows || empty.length!==1 || step==='select') return invalid;
+      }
+      const references=new Map();
       for (const button of buttons) {
         const label=text(button);
-        if (!/^Order details\b/.test(label)) continue;
-        const id=/^Order details ([A-Za-z0-9][A-Za-z0-9_-]{0,79})$/.exec(label)?.[1];
-        if (!id || seen.has(id) || (button.ariaLabel && button.ariaLabel.trim()!==label) || orders.length>=500) return invalid;
-        orders.push({order_id:id});
-        seen.add(id);
+        if (!reference.test(label) && !reference.test(button.ariaLabel)) continue;
+        const id=/^Order (?:details|ID|number):? ([A-Za-z0-9][A-Za-z0-9_-]{0,79})$/i.exec(label)?.[1];
+        if (!id || references.has(id) || references.size>=500 || button.form ||
+            button.closest('a,form,[aria-disabled=true]') || button.matches(':disabled,[aria-labelledby],[form]') ||
+            button.querySelector('a,button,[role=button],input,select,textarea') ||
+            (button.ariaLabel && button.ariaLabel.trim()!==label)) return invalid;
+        references.set(id,button);
       }
-      return orders.length || headings.some(h=>/^No orders$/i.test(h)) ? {orders} : false;
-    }
-    if (step==='select') {
-      if (!headings.some(v=>/^Orders$/i.test(v))) return false;
-      return match(buttons.filter(el=>text(el)==='Order details '+order.id));
+      if (step==='list') {
+        if (!references.size && !empty.length) return false;
+        return {orders:Array.from(references.keys(),order_id=>({order_id})),...(scoped && {scope:'pending'})};
+      }
+      const target=references.get(order.id);
+      if (!original) return target || false;
+      // Check and open the original broker reference in one browser task.
+      if (!target || target!==original) return invalid;
+      const rect=target.getBoundingClientRect();
+      if (!target.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
+      target.click();
+      return {clicked:true};
     }
     if (step==='search') return field(/^search(?:\s.*)?$/i);
     if (step==='instrument') {
@@ -328,7 +373,16 @@ export async function reviewTicket(page, order, previewOnly=false) {
         }
         await el.fill(fill,{timeout:3000});
         if (await el.inputValue()!==fill) throw new Blocked('order_unverified');
-      } else await el.click({timeout:3000});
+      } else if (step==='select') {
+        await el.scrollIntoViewIfNeeded({timeout:3000});
+        const result=await page.evaluate(inspect,{step,order,original:handle});
+        if (!result?.clicked) throw new Blocked('order_unverified');
+      } else {
+        if (await el.evaluate(button=>!!button.form || button.matches('[form]') || !!button.closest('form'))) {
+          throw new Blocked('order_unverified');
+        }
+        await el.click({timeout:3000});
+      }
     } finally { await handle.dispose(); }
   }
   try {
@@ -337,9 +391,9 @@ export async function reviewTicket(page, order, previewOnly=false) {
       await act('orders');
       const view=await wait('list');
       try {
-        const {orders}=await view.jsonValue();
+        const {orders,scope}=await view.jsonValue();
         if (!orders) throw new Blocked('order_unverified');
-        return {orders};
+        return {orders,...(scope && {scope})};
       } finally {await view.dispose();}
     } else if (order.id) {
       await act('orders');

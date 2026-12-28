@@ -161,6 +161,17 @@ async function fixture(context,options) {
     const goto=page.goto.bind(page);
     page.goto=(url,settings)=>goto(url,{...settings,timeout:1500});
   }
+  if (options.headless && process.env.TEST_SLOW_PANEL) {
+    const [page]=context.pages();
+    const wait=page.waitForFunction.bind(page);
+    page.waitForFunction=async (fn,args,settings)=>{
+      if (page.url()==='https://www.sarwa.co/trade') {
+        appendFileSync(process.env.TEST_SLOW_PANEL,String(settings.timeout));
+        throw Object.assign(new Error('PRIVATE'),{name:'TimeoutError'});
+      }
+      return wait(fn,args,settings);
+    };
+  }
   if ((options.headless || review) && process.env.TEST_LOG) {
     context.on('request', request => appendFileSync(process.env.TEST_LOG, new URL(request.url()).pathname + '\n'));
     await context.exposeBinding('unexpectedClick', () => appendFileSync(process.env.TEST_LOG, 'click\n'));
@@ -180,6 +191,14 @@ async function fixture(context,options) {
       appendFileSync(join(home,'assets'),'loaded');
       return route.abort();
     }
+    if (process.env.TEST_FONTS && url.endsWith('/reader.woff2')) {
+      appendFileSync(process.env.TEST_FONTS,'font fetched');
+      return route.abort();
+    }
+    if (process.env.TEST_FONTS && url.endsWith('/reader.css')) {
+      return route.fulfill({contentType:'text/css',body:'@font-face{font-family:Reader;src:url(/reader.woff2)}body{font-family:Reader,sans-serif}'});
+    }
+    if (process.env.TEST_FONTS && url.endsWith('/reader.js')) return route.fulfill({contentType:'text/javascript',body:'void 0'});
     if (process.env.TEST_LIFETIME && existsSync(join(home,'expire'))) {
       return route.fulfill({status:401,body:'<main>Signed out</main>'});
     }
@@ -291,13 +310,31 @@ async function fixture(context,options) {
         </script>`;
       } else if (process.env.TEST_TICKET) {
         views['/trade']=orderPage;
+        if (process.env.TEST_TICKET==='empty') views['/trade']=orderPage.replace(
+          "show('Orders',button('open','Order details venue-123')+button('other','Order details venue-1234'));",
+          "history.pushState(null,'','/trade/orders');show('No pending orders','<button role=\"tab\"><span>Pending Orders</span> Pending Orders</button><button role=\"tab\">Recurring Orders</button><div>Buy or sell to see your pending orders here</div>');return;");
+        if (process.env.TEST_TICKET==='history') views['/trade']=orderPage.replace(
+          "show('Orders',button('open','Order details venue-123')+button('other','Order details venue-1234'));",
+          "history.pushState(null,'','/trade/orders');show('Past Orders','<button role=\"tab\">Pending Orders</button><button role=\"tab\">Past Orders</button><div id=\"open\"><span>Buy XYZ</span><span>Market Order</span><span>Filled</span><span>$100.00</span></div>');");
         if (process.env.TEST_TICKET==='duplicate-order') views['/trade']=orderPage.replaceAll('venue-1234','venue-123');
         if (process.env.TEST_TICKET==='lost') views['/trade']=orderPage.replaceAll("pair('Order ID','venue-123')","pair('Order ID','')");
         if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
       }
       const timing = process.env.TEST_TIMING;
+      if (timing?.startsWith('summary-')) {
+        const fields={'summary-return':'$2.00 (4.00%)','summary-loss':'-4% (-$2.00)',
+          'summary-conflict':'$4.00 (8.00%)','summary-only-percent':'4.00%','summary-other':'$2.00 (4.00%)'};
+        const cash=timing==='summary-loss'?'1.00':'2.00';
+        const tile='<div><div><h4>Account balance</h4></div><canvas></canvas>'+
+          '<span>Total return</span><span>'+fields[timing]+'</span><span>Daily return</span><span>+$1.00</span>'+
+          '<span>Net deposits</span><span>'+(timing==='summary-other'?'$51.00':'$50.00')+'</span></div>';
+        views['/trade']=tile+views['/trade'].replace('1.00 USD',cash+' USD');
+      }
+      if (process.env.TEST_TICKET==='empty') {
+        views['/trade']='<section><h2>Account balance</h2><button>1D</button><span>$51.00</span></section>'+views['/trade'];
+      }
       if (process.env.TEST_INLINE_MCP) views['/trade']+=
-        '<section aria-label="Your Holdings"><button>Total Cash: 1.00 USD</button>'+
+        '<section aria-label="Your Holdings"><button>Total Cash: '+(timing==='summary-return'?'2.00':'1.00')+' USD</button>'+
         '<span>All Assets Equities Crypto Options Name Current Price Position Returns All 1D</span>'+
         '<button>XYZ 2 $25.00 $50.00 $1.00 (2%)</button></section>';
       views['/trade/cash-breakdown']='<main><h2>Cash Breakdown</h2><div>Total Cash</div><h2>$1.00</h2><div>Cash Balances</div>'+
@@ -345,8 +382,11 @@ async function fixture(context,options) {
         views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
       }
-      if (process.env.TEST_TRADE_NAV==='nested') {
-        const dashboard=views['/trade']+'<div role="tablist"><button role="tab" id="history">Transactions</button></div>';
+      if (['nested','grouped','hidden-peer'].includes(process.env.TEST_TRADE_NAV)) {
+        const peer=process.env.TEST_TRADE_NAV==='hidden-peer' ? ' hidden' : '';
+        const menu=process.env.TEST_TRADE_NAV==='nested' ? '<div role="tablist"><button role="tab" id="history">Transactions</button></div>' :
+          '<div><div><button'+peer+'>Orders</button></div><div><button id="history">Transactions</button></div></div>';
+        const dashboard=views['/trade']+menu;
         views['/home']+='<div><div><button>Home</button></div><div><button id="trade">Trade</button></div></div><script>'+
           'document.querySelector("#trade").onclick=()=>{history.pushState(null,"","/trade");document.body.innerHTML='+
           JSON.stringify(dashboard)+';document.querySelector("#history").onclick=()=>{history.pushState(null,"","/trade/transactions");document.body.innerHTML='+
@@ -368,8 +408,20 @@ async function fixture(context,options) {
         views['/home']+='<form><nav><button>Home</button><button>Trade</button></nav></form>';
         views['/trade']+='<form><button role="tab">Transactions</button></form>';
       }
+      if (process.env.TEST_TRADE_NAV==='return') {
+        const next=views['/home'].replaceAll('$51.00','$52.00');
+        const trade=views['/trade'].replace('1.00 USD','2.00 USD');
+        views['/home']+='<nav><button id="trade">Trade</button></nav><script>'+
+          'document.querySelector("#trade").onclick=()=>{history.pushState(null,"","/trade");document.body.innerHTML='+
+          JSON.stringify('<nav><button id="home">Home</button><button>Trade</button></nav>'+trade)+';'+
+          'document.querySelector("#home").onclick=()=>{history.pushState(null,"","/home");document.body.innerHTML='+
+          JSON.stringify(next)+'}}</script>';
+      }
       if (process.env.TEST_ASSETS && options.headless) {
         for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';
+      }
+      if (process.env.TEST_FONTS && options.headless) {
+        views['/home']='<link rel="stylesheet" href="/reader.css"><script src="/reader.js"></script>'+views['/home'];
       }
       if (process.env.TEST_DEFER && options.headless) {
         views['/home']+='<script defer src="/delayed.js"></script>';

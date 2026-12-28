@@ -27,12 +27,26 @@ test('offline package contains only distribution files and runs outside the sour
   const readme = readFileSync(join(root,'README.md'),'utf8');
   assert.ok(readme.includes('Give your AI agent access to Sarwa'));
   const quickStart = readme.split('## Connect your agent')[0];
-  const published = '0.3.0-rc.4';
+  const published = pkg.version;
   const publishedFile = 'opensarwa-'+published+'.tgz';
   const url = 'https://github.com/CarlChaaya/opensarwa/releases/download/v'+published+'/'+publishedFile;
   assert.notEqual(pkg.version,'0.3.0-rc.4','Code that can place orders must have its own version.');
   assert.ok(readme.includes(report.filename));
-  assert.ok(readme.includes('Release candidate only'));
+  assert.match(readme,/supervised trading/i);
+  assert.doesNotMatch(readme,/0\.3\.0-rc\.4|Release candidate only|already have the .* bundle/i);
+  assert.ok(readme.includes('opensarwa doctor --trade'));
+  assert.ok(readme.includes('No pending orders'));
+  assert.ok(readme.includes('trade_components'));
+  assert.ok(readme.includes('await client.getPortfolio('));
+  assert.ok(readme.includes('opensarwa portfolio --activity-limit 5'));
+  assert.ok(readme.includes('opensarwa config codex --read'));
+  assert.ok(readme.includes('releases/tag/v'+published));
+  for (const [,link] of readme.matchAll(/releases\/download\/([^\s`]+)/g)) {
+    assert.equal(link,'v'+published+'/'+publishedFile,'The README must install the current release.');
+  }
+  const security=readFileSync(join(root,'SECURITY.md'),'utf8');
+  assert.ok(security.includes('doctor --trade'));
+  assert.ok(security.includes('order_uncertain'));
   assert.ok(readme.includes('opensarwa cash'));
   assert.ok(readme.includes('trade preview SYMBOL --side buy --notional'));
   assert.ok(readme.includes('sarwa_get_cash'));
@@ -45,10 +59,12 @@ test('offline package contains only distribution files and runs outside the sour
   assert.doesNotMatch(readme,/reuse one validated response/);
   const trading=readme.split('## Supervised trading')[1].split('## Paper trading')[0];
   assert.ok(trading.includes('opensarwa trade submit SYMBOL'));
+  const submission=trading.split('\n').find(line=>line.startsWith('opensarwa trade submit SYMBOL'));
+  const sameTicket=submission.replace('trade submit','trade preview').split(' --client-order-id')[0];
+  assert.ok(trading.includes(sameTicket),'Preview and submission examples should request the same ticket.');
   assert.ok(trading.includes('order_uncertain'));
   assert.ok(trading.includes('second confirmation'));
   assert.ok(readme.includes('balance_source'));
-  assert.ok(readme.includes('npm install --global --ignore-scripts ./'+report.filename));
   assert.match(readme,/real order submission and cancellation have not been verified/i);
   assert.doesNotMatch(readme,/Submitting on this layout is unavailable/);
   assert.doesNotMatch(trading,/node src\/cli\.js|development checkout/);

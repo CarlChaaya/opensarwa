@@ -54,8 +54,10 @@ export const details=detailOperation(false), tradeDetails=detailOperation(true);
 
 const positionAccount=z.strictObject({
   ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
-  balance_source:z.enum(['home','trade','dashboard']),
-  home_balance:money.nullable().describe('Earlier Home balance when Trade supplies a separate total.'),
+  balance_source:z.enum(['home','trade','trade_components','dashboard']),
+  trade_components:z.strictObject({net_deposits:money,total_return:money}).optional()
+    .describe('Net deposits plus the dollar total return from Trade. Already included in the calculated balance.'),
+  home_balance:money.nullable().describe('Home balance when Trade supplies independent figures.'),
   positions_reconciled:z.boolean().nullable(),
   balance_difference:money.nullable().describe('Balance minus cash and visible holdings. Never treat this as cash.'),
   reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
@@ -66,7 +68,8 @@ function positionView(a,result) {
   const {matched,difference}=comparePositions(a);
   return {
     id:a.alias,source:origin(a,result),valuation_time:a.valuation_time,cash:a.cash,balance:a.balance,
-    balance_source:a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
+    balance_source:a.components ? 'trade_components' : a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
+    ...(a.components && {trade_components:a.components}),
     home_balance:a.homeBalance ?? null,positions:a.positions,positions_reconciled:matched,
     reconciliation:positionCheck(a,matched),balance_difference:difference,
     coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
@@ -75,11 +78,15 @@ function positionView(a,result) {
 
 // Project only the exact contract requested. No holdings in a cash response,
 // no activity or spending limits in a positions response.
+function portfolioRows(portfolio,account) {
+  if (portfolio.account_filter && account!==portfolio.account_filter) return [];
+  return portfolio.accounts.filter(a=>!account || account===a.id);
+}
+
 function projectRows(schema) {
   const selected=z.array(z.object(schema.shape));
   return (portfolio,filters)=>{
-    if (portfolio.account_filter && filters.account!==portfolio.account_filter) return;
-    const rows=portfolio.accounts.filter(a=>!filters.account || filters.account===a.id);
+    const rows=portfolioRows(portfolio,filters.account);
     if (!rows.length) return;
     const accounts=selected.parse(rows);
     return {retrieved_at:portfolio.retrieved_at,accounts,
@@ -101,11 +108,16 @@ export const positions = operation({
 const count = z.int().nonnegative();
 const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),limit:z.int().min(1).max(100).default(50)};
 
-function activityView(a, result, {from,to,limit}) {
-  const matches = a.activity?.filter(row => {
+function matchingDates(rows,{from,to}) {
+  return rows?.filter(row => {
     const date = row.date.slice(0,10);
     return (!from || date >= from) && (!to || date <= to);
   });
+}
+
+function activityView(a, result, range) {
+  const {limit}=range;
+  const matches=matchingDates(a.activity,range);
   const accepted = a.activity?.length ?? (a.activityReport?.observed === undefined ? null : 0);
   return {
     id:a.alias, source:origin(a,result), activity:matches?.slice(0,limit) ?? null,
@@ -124,6 +136,17 @@ const activityCoverage=z.strictObject({
 });
 const activityRows=z.array(activity).max(100).nullable();
 
+// Coverage counts describe the original visible rows. A limited prefix is
+// useful only when both the requested rows and the truncation flag are known.
+function projectActivity({activity,activity_coverage:coverage},range) {
+  if (!activity || !coverage || coverage.truncated===null) return;
+  const matches=matchingDates(activity,range);
+  if (coverage.truncated && (matches.length<range.limit ||
+      (matches.length===range.limit && (range.from || range.to)))) return;
+  return {activity:matches.slice(0,range.limit),
+    coverage:{...coverage,truncated:coverage.truncated || matches.length>range.limit}};
+}
+
 export const activities = operation({
   dashboard:true, command:'activities list', name:'sarwa_list_activities',
   params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
@@ -134,6 +157,15 @@ export const activities = operation({
       id,source,activity:activityRows,coverage:activityCoverage
     }))
   }),
+  fromPortfolio(portfolio,{account,...filters}) {
+    const accounts=[];
+    for (const a of portfolioRows(portfolio,account)) {
+      const recent=projectActivity(a,filters);
+      if (!recent) return;
+      accounts.push({id:a.id,source:a.source,...recent});
+    }
+    if (accounts.length) return {retrieved_at:portfolio.retrieved_at,filters,accounts};
+  },
   async execute({account,from,to,limit},read = readAccounts) {
     const range = {from,to,limit};
     const result = await read('activity',account);
@@ -179,6 +211,21 @@ export const portfolio = operation({
     accounts:z.array(positionAccount.extend({...cashAccount.shape,variant:account.shape.variant,
       ownership:account.shape.ownership,activity:activityRows.optional(),activity_coverage:activityCoverage.optional()}))
   }),
+  fromPortfolio(portfolio,{account,activity_limit}) {
+    const accounts=[];
+    for (const a of portfolioRows(portfolio,account)) {
+      const {activity,activity_coverage,...row}=a;
+      if (activity_limit) {
+        const recent=projectActivity(a,{limit:activity_limit});
+        if (!recent) return;
+        row.activity=recent.activity;
+        row.activity_coverage=recent.coverage;
+      }
+      accounts.push(row);
+    }
+    if (accounts.length) return {...portfolio,account_filter:account ?? null,accounts,
+      overall_balance:account ? null : portfolio.overall_balance,visible_cash_total:visibleCashTotal(accounts)};
+  },
   async execute({account,activity_limit},read=readAccounts) {
     const result=await read(activity_limit ? 'portfolio_activity' : 'portfolio',account);
     return {source:'portfolio',account_filter:account ?? null,retrieved_at:new Date().toISOString(),

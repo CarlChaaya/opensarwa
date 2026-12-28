@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { decimal, id, input, money, operation } from './contracts.js';
 import { order } from './orders.js';
-import { macApproval, withTradeSession } from './session.js';
+import { macApproval, positionCheck, withTradeSession } from './session.js';
+import { readTrade } from './trade.js';
 import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
@@ -179,11 +180,11 @@ export function tradeOperations(guided=false) {
   const list=operation({
     command:'trade list',name:'sarwa_list_orders',params:input({account:id}),
     description:'List only order IDs visible on the Trade Orders screen. Use get_order for details. Never infer all orders, fills or matches from this list.',
-    data:z.strictObject({account:id,source,complete:z.literal(false),orders:z.array(receipt.pick({order_id:true})).max(500)}),
+    data:z.strictObject({account:id,source,complete:z.literal(false),scope:z.literal('pending').optional(),orders:z.array(receipt.pick({order_id:true})).max(500)}),
     execute:({account})=>withTradeSession(account,open=>open(async (page,validate)=>{
-      const {orders}=await reviewTicket(page,{list:true},true);
+      const list=await reviewTicket(page,{list:true},true);
       validate();
-      return {source:'sarwa_trade',account,complete:false,orders};
+      return {source:'sarwa_trade',account,complete:false,...list};
     }))
   });
   const get=operation({
@@ -219,4 +220,29 @@ export function tradeOperations(guided=false) {
 
 export function createTradingClient() {
   return Object.fromEntries(tradeOperations().map(op=>[op.method,op.call]));
+}
+
+// Operator diagnostics return only counters and fixed states. Never open a
+// specific order, log an account value, or initiate a sign-in here.
+export function checkTrade() {
+  return withTradeSession(undefined,open=>open(async (page,validate,_,info)=>{
+    const {balance,earnings,start,ready,document,navigation}=info;
+    const view=await readTrade(page,12000,false,balance,earnings);
+    validate();
+    const trade=performance.now();
+    let orders='unverified', order_view='unverified';
+    try {
+      const list=await reviewTicket(page,{list:true},true);
+      orders=list.orders.length ? 'visible' : 'empty';
+      order_view=list.scope ?? 'references';
+    } catch(error) {
+      if (!(error instanceof Blocked) || error.message!=='order_unverified') throw error;
+      if (page.url()==='https://www.sarwa.co/trade/orders') order_view='orders';
+    }
+    validate();
+    const home=Math.round(ready-start);
+    return {status:'checked',navigation,holdings:positionCheck({...view,balance:view.tradeBalance ?? balance}),
+      balance_source:view.components?'trade_components':view.tradeBalance?'trade':'home',orders,order_view,
+      elapsed_ms:{home,document,render:home-document,trade:Math.round(trade-ready),orders:Math.round(performance.now()-trade)}};
+  }));
 }

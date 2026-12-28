@@ -30,7 +30,7 @@ if review {
     let names = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
     guard !names.isEmpty && names.count < 1800 else {exit(2)}
     alert.messageText = "Confirm the visible account list"
-    alert.informativeText = names + "\n\nOnly proceed if this matches your authorized accounts. Local applications, the CLI and MCP clients can request balances, positions and activity while the session is valid. No automatic refresh or trading."
+    alert.informativeText = names + "\n\nOnly proceed if this matches your authorized accounts. Local apps and agents can request balances, positions, activity and order previews while the session is valid. Each real order or cancellation requires separate confirmation."
     if once {
         alert.informativeText = names + "\n\nAllow one check of balances, positions and recent activity for these accounts. OpenSarwa will close the browser and keep no sign-in or approval."
     }

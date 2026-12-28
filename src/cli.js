@@ -5,7 +5,7 @@ import { clientConfig, installBrowser } from './setup.js';
 import { cash, tradeDetails, details, positions, activities, portfolio } from './reads.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
-import { tradeOperations } from './execution.js';
+import { checkTrade, tradeOperations } from './execution.js';
 import { table, verificationTable } from './table.js';
 import { run } from './errors.js';
 import { Blocked } from './values.js';
@@ -23,6 +23,7 @@ const help = `OpenSarwa · Sarwa access for people, scripts and agents
   opensarwa positions list     Check holdings and reconciliation
   opensarwa activities list    Read recent activity
   opensarwa verify --saved     Check access without displaying balances
+  opensarwa doctor --trade     Check Trade, Orders and loading times
   opensarwa disconnect         Remove the local session
 
   opensarwa config --help      Connect an agent
@@ -82,6 +83,7 @@ function usage(op,paper) {
 }
 
 async function dispatch(args) {
+  if (args.length===2 && args[0]==='doctor' && args[1]==='--trade') return checkTrade();
   if (args[0] === 'config' && (args.length === 2 || args.length === 3)) return clientConfig(args[1],args[2]);
   if (args[0] === 'browser' && args[1] === 'install' &&
       (args.length === 2 || (args.length === 3 && args[2] === '--dry-run'))) return installBrowser(args.length === 3);

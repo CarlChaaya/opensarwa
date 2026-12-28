@@ -11,6 +11,59 @@ import * as sdk from 'opensarwa';
 
 const order={symbol:'XYZ',side:'buy',qty:'2',type:'limit',limit_price:'10.00'};
 const flags = args => Object.entries(args).flatMap(([k,v])=>['--'+k.replaceAll('_','-'),v]);
+
+test('trade compatibility reports timing and recognized controls without returning values or opening an order',async t=>{
+  const {run,setup,events}=fixture(t);
+  const command=['doctor','--trade'];
+  assert.equal((await run(command)).result.reason,'permission_required');
+  const id=await setup(),before=events().length;
+  const {result}=await run(command,'',{TEST_INLINE_MCP:'1'});
+  assert.equal(result.status,'checked');
+  assert.equal(result.holdings,'matched');
+  assert.equal(result.orders,'visible');
+  assert.equal(result.order_view,'references');
+  assert.deepEqual(Object.keys(result).sort(),[
+    'balance_source','elapsed_ms','holdings','navigation','order_view','orders','status'
+  ]);
+  assert.equal(result.navigation,'reload');
+  assert.ok(result.elapsed_ms.home>0 && result.elapsed_ms.trade>0);
+  assert.equal(result.elapsed_ms.home,result.elapsed_ms.document+result.elapsed_ms.render);
+  assert.doesNotMatch(JSON.stringify(result),/XYZ|venue|51\.00|1\.00|PRIVATE/);
+  assert.ok(!JSON.stringify(result).includes(id));
+  assert.equal(events().slice(before).split('\n').filter(x=>x==='click').length,1);
+  assert.equal((await run([...command,'--submit'])).result.reason,'invalid_command');
+  const history=await run(command,'',{TEST_TICKET:'history',TEST_INLINE_MCP:'1'});
+  assert.equal(history.result.order_view,'orders');
+  assert.equal(history.result.orders,'unverified');
+  assert.doesNotMatch(JSON.stringify(history.result),/XYZ|venue|100\.00|PRIVATE/);
+});
+
+test('the login dialog distinguishes connecting from confirming an order',()=>{
+  const dialog=readFileSync('src/confirm.swift','utf8');
+  assert.match(dialog,/Each real order or cancellation requires separate confirmation/);
+  assert.doesNotMatch(dialog,/No automatic refresh or trading/);
+});
+
+test('Orders screen with unselected repeated tab labels and an explicit notice reports only pending scope',async t=>{
+  const {run,setup}=fixture(t);
+  const account=await setup();
+  const {result}=await run(['trade','list','--account',account],'',{TEST_TICKET:'empty'});
+  assert.equal(result.status,'partial');
+  assert.equal(result.data.complete,false);
+  assert.equal(result.data.scope,'pending');
+  assert.deepEqual(result.data.orders,[]);
+  const {table}=await import('../src/table.js');
+  assert.match(table(result.data),/No pending orders.*history/);
+  assert.doesNotMatch(table(result.data),/trade get/);
+  const check=(await run(['doctor','--trade'],'',{TEST_TICKET:'empty',TEST_INLINE_MCP:'1'})).result;
+  assert.equal(check.orders,'empty');
+  assert.equal(check.order_view,'pending');
+  assert.equal(check.balance_source,'trade');
+  const independent=(await run(['doctor','--trade'],'',{TEST_TICKET:'yes',TEST_TIMING:'summary-return',TEST_INLINE_MCP:'1'})).result;
+  assert.equal(independent.balance_source,'trade_components');
+  assert.equal(independent.holdings,'matched');
+  assert.doesNotMatch(JSON.stringify(check),/venue|51\.00/);
+});
 function fixture(t) {
   const home=mkdtempSync(join(tmpdir(),'opensarwa-test-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));

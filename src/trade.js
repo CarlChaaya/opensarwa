@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Blocked, reconcilePositions } from './values.js';
+import { Blocked, reconcilePositions, tradeEquity } from './values.js';
 
 const address = 'https://www.sarwa.co/trade';
 
@@ -113,14 +113,128 @@ function holdings({expected, cashOnly,control,includeBalance}) {
     const [anchor]=anchors, main=anchor.closest('main,[role=main]');
     if (!scoped.length && (!main || !main.contains(cashRows[0]?.button ?? null) ||
         !rows.every(row=>main.contains(row.button)))) return result;
-    const labels=[...document.querySelectorAll('div,span,p,h1,h2,h3,dt')].filter(el=>
+    const labels=[...document.querySelectorAll('div,span,p,h1,h2,h3,h4,h5,h6,[role=heading],dt')].filter(el=>
       !el.children.length && visible(el) && !el.closest(skip) && el.closest('main,[role=main]')===main &&
       !el.contains(anchor) && (el.compareDocumentPosition(anchor)&Node.DOCUMENT_POSITION_FOLLOWING) &&
       /^(?:(?:total )?(?:account|portfolio) value|account balance|total equity|sarwa trade balance):?$/i.test(el.innerText.trim()));
     if (labels.length===1) {
-      const value=labels[0].nextElementSibling;
-      if (value && visible(value) && !value.closest(skip) &&
-          !value.querySelector('input,button,a,svg,[role=button],[hidden],[aria-hidden=true]')) {
+      // A balance card can show time-range selectors between the title and
+      // the current value. Accept the card only when no other statistic,
+      // currency or historical label could describe the number.
+      const title=labels[0];
+      if (/^account balance$/i.test(title.innerText.trim())) {
+        const named=[...document.querySelectorAll('[role=img][aria-label],[role=status][aria-label],output[aria-label]')]
+          .filter(el=>visible(el) && !el.closest('a,button,form,[role=tooltip],figure,aside') &&
+            el.closest('main,[role=main]')===main && (el.compareDocumentPosition(anchor)&Node.DOCUMENT_POSITION_FOLLOWING) &&
+            /^account balance\b/i.test(el.ariaLabel));
+        if (named.length) {
+          const match=named.length===1 && /^Account balance:?\s+\$\s*([\d,.]+)(?: USD)?$/i.exec(named[0].ariaLabel);
+          if (match && decimal(match[1])) result.tradeBalance=usd(decimal(match[1]));
+          return result;
+        }
+        let card=title.parentElement;
+        for (let depth=0;depth<6 && card && card!==main && card!==document.body && !card.contains(anchor);
+            depth++,card=card.parentElement) {
+          // The current Trade header displays the balance as a read-only
+          // currency field. Never inspect editable fields or a form.
+          const displays=depth<2 ? [...card.querySelectorAll('input[readonly]')].filter(visible) : [];
+          if (displays.length) {
+            if (displays.length!==1 || card.querySelector('canvas:hover,[role=tooltip]')) return result;
+            const field=displays[0];
+            if (field.type!=='text' || field.form || field.closest(skip) ||
+                (field.autocomplete && field.autocomplete!=='off') ||
+                (field.ariaLabel && !/^account balance$/i.test(field.ariaLabel))) return result;
+            const shown=/^\$\s*([\d,.]+)(?: USD)?$/.exec(field.value.trim());
+            if (shown && decimal(shown[1])) result.tradeBalance=usd(decimal(shown[1]));
+            if (result.tradeBalance) return result;
+          }
+          const buttons=[...card.querySelectorAll('button,[role=button],[role=tab]')].filter(visible);
+          const range=buttons.some(el=>/^(?:1D|1W|1M|3M|6M|1Y|YTD|ALL)$/i.test(el.innerText.trim()));
+          if (!card.innerText.includes('$') || (!range && !card.innerText.includes('%'))) continue;
+          if (buttons.some(el=>/deposits|withdrawals|earnings|buying power/i.test(el.innerText)) ||
+              [...card.querySelectorAll('[role=tooltip]')].some(visible)) return result;
+          const text=document.createTreeWalker(card,NodeFilter.SHOW_TEXT);
+          const values=[];
+          while (text.nextNode()) {
+            const node=text.currentNode,el=node.parentElement;
+            if (!node.data.trim() || !visible(el) || title.contains(node) || el.closest(skip+',script,style,canvas,[role=tab]')) continue;
+            values.push(node.data.trim());
+          }
+          // The return is signed and accompanied by a percentage. The
+          // balance has no sign. Keep dates and unknown statistics out.
+          const content=values.join(' ').replaceAll('−','-').replace(/\s+/g,' ');
+          const summary=/^Total return (.{1,80}) Daily return (.{1,80}) Net deposits (.{1,40})$/i.exec(content);
+          if (summary) {
+            const dollar=s=>{
+              const m=/^([+-]?)\s*\$\s*([+-]?)\s*([\d,.]+)(?: USD)?$/.exec(s);
+              if (!m || m[1] && m[2] || !decimal(m[3])) return null;
+              return usd((m[1]+m[2]==='-'?'-':'')+decimal(m[3]));
+            };
+            const pair=s=>{
+              const match=/^([^()]+?)\s*\(\s*([^()]+?)\s*\)$/.exec(s);
+              if (!match) return null;
+              const parts=match.slice(1).map(piece=>piece.trim());
+              const pct=parts.findIndex(part=>/^[+-]?\s*\d+(?:\.\d+)?\s*%$/.test(part));
+              if (pct===-1) return null;
+              const value=dollar(parts[1-pct]);
+              if (!value || (/[1-9]/.test(parts[pct]) && parts[pct].startsWith('-')!==value.amount.startsWith('-'))) return null;
+              return value;
+            };
+            const total=pair(summary[1]);
+            if (!total || !(pair(summary[2]) || dollar(summary[2])) || !dollar(summary[3])) return result;
+            result.earnings=total;
+            result.netDeposits=dollar(summary[3]);
+            return result;
+          }
+          const metrics=/^Total return [+-]?\s*[\d,.]+\s*% (?:Total )?earnings ([+-]?)\s*\$\s*([\d,.]+) Net deposits \$\s*([\d,.]+)$/i.exec(content);
+          if (metrics && decimal(metrics[2]) && decimal(metrics[3])) {
+            result.earnings=usd((metrics[1]==='-'?'-':'')+decimal(metrics[2]));
+            result.netDeposits=usd(decimal(metrics[3]));
+            return result;
+          }
+          const amount=content.replace(/^\(?\s*[+-]?\s*[\d,.]+\s*%\s*\)?\s*[+-]\s*\$\s*[\d,.]+\s*(?:today|all time|past day|1D)?\s*/i,'');
+          const match=/^\$\s*([\d,.]+)(?:\s*USD)?$/.exec(amount);
+          if (match && decimal(match[1])) result.tradeBalance=usd(decimal(match[1]));
+          return result;
+        }
+      }
+      // Only cross an otherwise empty wrapper around the label. Never scan
+      // past another field, or select a number because it fits the holdings.
+      let label=labels[0];
+      for (let i=0;i<2 && !label.nextElementSibling;i++) {
+        const wrapper=label.parentElement;
+        if (wrapper===main || wrapper===document.body || wrapper.children.length!==1 ||
+            wrapper.innerText.trim()!==label.innerText.trim()) break;
+        label=wrapper;
+      }
+      let value=label.nextElementSibling;
+      if (label.matches('h1,h2,h3,h4,h5,h6,[role=heading]') && value && !visible(value)) {
+        // The web app groups an Account balance title with a hidden icon.
+        // Only the immediately following amount can count, never a chart,
+        // performance change or another value farther down the card.
+        const group=label.parentElement;
+        if (group.innerText.trim()!==label.innerText.trim()) return result;
+        const card=group.parentElement;
+        if (!card || card===main || card===document.body || card.contains(anchor)) return result;
+        const preceding=group.previousElementSibling;
+        const texts=document.createTreeWalker(card,NodeFilter.SHOW_TEXT);
+        texts.currentNode=group;
+        value=null;
+        while (texts.nextNode()) {
+          const node=texts.currentNode;
+          if (group.contains(node) || !node.data.trim() || !visible(node.parentElement)) continue;
+          value=node.parentElement;
+          if (node.data.trim()==='$') value=value.parentElement;
+          break;
+        }
+        if (preceding && visible(preceding) && /^\s*\$\s*[\d,.]+(?:\s*USD)?\s*$/.test(preceding.innerText)) {
+          if (preceding.previousElementSibling || (value && !value.closest('button,[role=button]'))) return result;
+          value=preceding;
+        }
+      }
+      if (value && visible(value) && !value.closest(skip) && !value.contains(anchor) &&
+          !value.querySelector(skip+',input,select,textarea,canvas,[contenteditable]') &&
+          [...value.querySelectorAll('*')].every(visible)) {
         const match=/^(?:\$\s*([\d,.]+)(?:\s*USD)?|([\d,.]+)\s*USD)$/.exec(value.innerText.trim());
         const amount=match && decimal(match[1] ?? match[2]);
         if (amount) result.tradeBalance=usd(amount);
@@ -135,12 +249,21 @@ function checkAddress(page) {
   if (page.url() !== address) throw new Blocked('unverified_address');
 }
 
-export async function readTrade(page, timeout = 12_000, cashOnly = false, balance) {
+export async function readTrade(page, timeout = 12_000, cashOnly = false, balance, earnings) {
   checkAddress(page);
   let handle;
   try {
     const args={expected:address,cashOnly,includeBalance:!!balance};
-    const matches=view=>reconcilePositions({...view,balance:view.tradeBalance ?? balance},true)===true;
+    const matches=view=>{
+      if (view.netDeposits && view.earnings) {
+        const equity=tradeEquity(balance,earnings,view.netDeposits,view.earnings);
+        if (equity) {
+          view.tradeBalance=equity;
+          view.components={net_deposits:view.netDeposits,total_return:view.earnings};
+        }
+      }
+      return reconcilePositions({...view,balance:view.tradeBalance ?? balance},true)===true;
+    };
     handle = await page.waitForFunction(holdings, args, { timeout, polling: 250 });
     let result = await handle.jsonValue();
     // Cash and rows can render separately. Use one complete observation,

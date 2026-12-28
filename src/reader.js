@@ -55,6 +55,14 @@ export function createReader() {
             result.data.inventory?.home_earnings_reconciled !== false &&
             !result.data.accounts?.some(a => 'positions_reconciled' in a && a.positions_reconciled !== true)) {
           if (result.data.source==='portfolio') answers.clear();
+          else if (result.data.filters) {
+            // A wider activity read supersedes older slices for the same
+            // accounts, including any portfolio containing those events.
+            const updated=new Set(result.data.accounts.map(a=>a.id));
+            for (const [name,{result:previous}] of answers) {
+              if (previous.data.accounts?.some(a=>'activity' in a && updated.has(a.id))) answers.delete(name);
+            }
+          }
           if (answers.size>=maxAnswers) answers.delete(answers.keys().next().value);
           answers.set(key,{completed:performance.now(),retrieved:Date.parse(result.data.retrieved_at),result:structuredClone(result)});
         } else answers.clear();

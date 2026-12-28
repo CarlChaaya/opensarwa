@@ -181,44 +181,55 @@ const tradeURL = 'https://www.sarwa.co/trade';
 
 // Outside interactive sign-in and review the reader needs rendered text,
 // controls and styles. Avoid downloading unrelated images and video.
-function resource(route) {
+function resource(route,readOnly=false) {
   const request=route.request();
-  if (request.method()==='GET' && ['image','media'].includes(request.resourceType())) return route.abort();
+  const type=request.resourceType();
+  if (request.method()==='GET' && (type==='image' || type==='media' || (readOnly && type==='font'))) return route.abort();
   return route.fallback();
 }
 
 // Restrict in-app navigation to named tabs and menus. Never submit forms,
 // use a site-provided href or guess at the next destination.
-async function openSection(page,history=false) {
-  const url=history ? tradeURL+'/transactions' : tradeURL;
-  const name=history ? 'Transactions' : 'Trade';
+async function openSection(page,history=false,homeAddress) {
+  const url=homeAddress ?? (history ? tradeURL+'/transactions' : tradeURL);
+  const name=homeAddress ? 'Home' : history ? 'Transactions' : 'Trade';
   const nav=page.getByRole('button',{name,exact:true}).or(page.getByRole('tab',{name,exact:true}));
-  if (await nav.count()!==1) return openPage(page,url,'commit');
+  async function load() {
+    await openPage(page,url,'commit');
+    return 'reload';
+  }
+  if (await nav.count()!==1) return load();
   const control=await nav.elementHandle({timeout:3000});
   try {
     const valid=await control.evaluate((el,{name,history})=>{
       const path=location.pathname;
+      const fromTrade=name==='Home' || history;
       if (location.origin!=='https://www.sarwa.co' ||
-          (history ? !['/trade','/trade/cash-breakdown'].includes(path) : !/^\/home(?:\/|$)/.test(path)) ||
+          (fromTrade ? !['/trade','/trade/cash-breakdown','/trade/transactions'].includes(path) : !/^\/home(?:\/|$)/.test(path)) ||
           el.closest('form,a,dialog,[role=dialog],[inert]') || el.form ||
           el.querySelector('input,textarea,select,a,button,[role=button]') ||
           el.innerText.trim()!==name) return false;
       if (el.closest('nav,[role=navigation],[role=tablist]')) return true;
-      if (history) return false;
-      // The Home and Trade menu entries can each have a presentation wrapper.
+      // Unlabelled menus group Transactions beside Orders, or Home beside
+      // Trade. Require a visible sibling in a small, unambiguous group.
+      const sibling=history ? 'Orders' : name==='Home' ? 'Trade' : 'Home';
       let group=el.parentElement;
-      for (let depth=0; depth<3 && group && group!==document.body; depth++,group=group.parentElement) {
+      for (let depth=0; depth<4 && group && group!==document.body; depth++,group=group.parentElement) {
         const peers=[...group.querySelectorAll('button,[role=button],[role=tab]')];
-        if (peers.length>10 || group.querySelector('form,input,[role=dialog]')) break;
-        if (peers.some(peer=>peer.innerText.trim()==='Home' && peer.checkVisibility() &&
-          !peer.closest('[aria-hidden=true],[hidden],a,[inert]'))) return true;
+        if (peers.length>10 || group.querySelector('form,input,[role=dialog],main,[role=main]')) break;
+        const matches=peers.filter(peer=>peer.innerText.trim()===sibling &&
+          (!peer.ariaLabel || peer.ariaLabel.trim()===sibling) &&
+          peer.checkVisibility({opacityProperty:true,visibilityProperty:true}) && peer.getClientRects().length &&
+          !peer.closest('[aria-hidden=true],[hidden],a,[inert]'));
+        if (matches.length) return matches.length===1;
       }
       return false;
     },{name,history});
-    if (!valid) return openPage(page,url,'commit');
+    if (!valid) return load();
     await control.click({timeout:3000});
   } finally {await control.dispose();}
-  await page.waitForURL(url,{timeout:10000,waitUntil:'commit'});
+  await page.waitForURL(homeAddress ? /^https:\/\/www\.sarwa\.co\/home(?:\?initial=false)?$/ : url,{timeout:10000,waitUntil:'commit'});
+  return 'menu';
 }
 
 export async function macApproval(stage, signal, products = []) {
@@ -389,7 +400,15 @@ export async function withTradeSession(account, task) {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
     return task(work => browser(state.slot,false,async page => {
+      const start=performance.now();
+      let document;
+      const committed=frame=>{
+        if (frame===page.mainFrame()) document ??= Math.round(performance.now()-start);
+      };
+      page.on('framenavigated',committed);
       const home = await boundedRead(() => readApproved(page,state,'accounts'));
+      page.off('framenavigated',committed);
+      const ready=performance.now();
       const trades = home.accounts.filter(a => a.product === 'Trade');
       if (!home.inventory.home_balance_reconciled || trades.length !== 1 ||
           (account!==undefined && trades[0].alias!==account) || trades[0].balance.currency !== 'USD') {
@@ -411,7 +430,7 @@ export async function withTradeSession(account, task) {
         if (frame===page.mainFrame()) blocked=true;
         return route.abort();
       });
-      await openSection(page);
+      const navigation=await openSection(page);
       function validate() {
         const current=approval();
         if (!current || Object.keys(state).some(k=>current[k]!==state[k])) throw new Blocked('permission_required');
@@ -419,7 +438,8 @@ export async function withTradeSession(account, task) {
       }
       validate();
       if (page.url()!==tradeURL) throw new Blocked('unverified_address');
-      return work(page,validate,trades[0].alias);
+      return work(page,validate,trades[0].alias,{balance:trades[0].balance,
+        earnings:home.inventory.home_earnings_reconciled ? trades[0].earnings : null,start,ready,document,navigation});
     }));
   });
 }
@@ -509,7 +529,8 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
   const positions = scope==='positions' || portfolio || verifying;
   const history = scope==='activity' || scope==='portfolio_activity' || scope==='snapshot' || verifying;
   const started=performance.now();
-  const remaining=()=>Math.max(1000,Math.min(45000,88000-Math.ceil(performance.now()-started)));
+  // Do not spend the remaining request budget waiting on one missing panel.
+  const remaining=()=>Math.max(1000,Math.min(12000,88000-Math.ceil(performance.now()-started)));
   const home = new URL(state.address).pathname==='/home';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
@@ -523,21 +544,22 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     await openPage(page, address, waitForContent ? 'commit' : 'domcontentloaded');
     if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
   }
-  async function section(history=false) {
+  async function section(history=false,homeAddress) {
     if (rejected) throw new Blocked(rejected);
-    pending=history ? tradeURL+'/transactions' : tradeURL;
-    try { await openSection(page,history); }
+    pending=homeAddress ?? (history ? tradeURL+'/transactions' : tradeURL);
+    try { await openSection(page,history,homeAddress); }
     finally { pending=undefined; }
     if (rejected) throw new Blocked(rejected);
   }
-  async function tradeView(account) {
+  async function tradeView(account,overview) {
     await section();
     const holdings=await readTrade(page, remaining(), scope==='details' || scope==='cash',
-      positions ? account.balance : undefined);
+      positions ? account.balance : undefined,overview.inventory.home_earnings_reconciled ? account.earnings : null);
     if (account.rechecked && (!holdings?.cash || !holdings.positions?.length)) return;
     if (holdings?.cash) account.cash=holdings.cash;
     if (holdings?.positions?.length) account.positions=holdings.positions;
     if (holdings?.tradeBalance) {
+      account.components=holdings.components;
       account.homeBalance=account.balance;
       account.balance=holdings.tradeBalance;
       account.valuation_time=null;
@@ -555,7 +577,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
   }
   const guard = route => {
     const request = route.request();
-    if (!request.isNavigationRequest()) return resource(route);
+    if (!request.isNavigationRequest()) return resource(route,true);
     // Embedded help and analytics frames aren't account views. Keep them
     // blocked without confusing them with attempts to replace the main page.
     let frame;
@@ -612,7 +634,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       if (scope !== 'activity') {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
-        await tradeView(account);
+        await tradeView(account,result);
       }
       if (history) {
         checkpoint?.(result,'activity');
@@ -630,8 +652,9 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       if (mismatches.length) {
         checkpoint?.(result,'balance_recheck');
         progress?.('Rechecking balances on Home.');
-        await visit(state.address);
-        const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');
+        if (home && page.url().startsWith(tradeURL)) await section(false,state.address);
+        else await visit(state.address);
+        const fresh = await readDashboard(page,home ? dashboardURL(page.url()) : state.address,state.key,undefined,'accounts');
         if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
           throw new Blocked('inventory_changed');
         }
@@ -647,6 +670,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
           }
           account.balanceChanged = latest.balance.amount !== account.balance.amount;
           account.balance = latest.balance;
+          account.earnings=latest.earnings;
           account.valuation_time = latest.valuation_time;
           account.rechecked = mismatches.includes(account) || account.balanceChanged;
           // A moving market can make both Home observations stale relative
@@ -655,7 +679,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
               reconcilePositions(account,true)===false && performance.now()-started<30000) {
             checkpoint?.(result,'holdings_recheck');
             progress?.('Rechecking Trade holdings against the new balance.');
-            await tradeView(account);
+            await tradeView(account,fresh);
           }
         }
       }
