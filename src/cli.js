@@ -2,7 +2,7 @@
 import { disconnect, doctor, login, review, snapshot, status, verify } from './session.js';
 import { accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
-import { details, positions, activities } from './reads.js';
+import { cash, details, positions, activities } from './reads.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
 import { tradeOperations } from './execution.js';
@@ -12,11 +12,12 @@ import { Blocked } from './values.js';
 import { z } from 'zod';
 import pkg from '../package.json' with {type:'json'};
 
-const operations = [accounts, details, positions, activities, prepare];
+const operations = [accounts, details, cash, positions, activities, prepare];
 const help = `OpenSarwa
 
   opensarwa login                         Sign in privately and approve account access
   opensarwa accounts list                 Check visible balances
+  opensarwa cash                          Cash and buying power by account
   opensarwa disconnect                    Remove the saved sign-in and approval
 
 On first sign-in, OpenSarwa downloads Chromium if needed. Use opensarwa
@@ -34,8 +35,9 @@ opensarwa positions list [--account <id>]
 opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
 opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
 opensarwa review --trade                 Open Sarwa Trade for manual review only
-opensarwa trade preview --account <id> --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
-opensarwa trade submit <same options> --client-order-id <unique-id>
+opensarwa trade preview <ticker> --side buy --notional <USD>
+opensarwa trade preview [--account <id>] --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
+opensarwa trade submit --account <id> --symbol <ticker> --type market|limit --side buy|sell --qty <shares> --client-order-id <unique-id>
 opensarwa trade get --account <id> --id <Sarwa-order-id>
 opensarwa trade cancel --account <id> --id <Sarwa-order-id>
 opensarwa mcp --trade                    Separate supervised trading mode (Mac)
@@ -89,13 +91,16 @@ async function dispatch(args) {
   const paper = args[0] === 'paper';
   if (paper) args = args.slice(1);
   const commands = paper ? paperOperations() : args[0]==='trade' ? tradeOperations() : operations;
-  const op = args.length >= 2 && commands.find(o => o.command === args.slice(0,2).join(' '));
+  const count = !paper && args[0]==='cash' ? 1 : 2;
+  const op = args.length >= count && commands.find(o => o.command === args.slice(0,count).join(' '));
   if (op) {
-    if (args.length === 3 && args[2] === '--schema') {
+    let flags=args.slice(count);
+    if (flags.length === 1 && flags[0] === '--schema') {
       return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
     }
-    if (args.length === 3 && ['--help','-h'].includes(args[2])) return usage(op,paper);
-    return op.call(parseOptions(op,args.slice(2)));
+    if (flags.length === 1 && ['--help','-h'].includes(flags[0])) return usage(op,paper);
+    if (op.command==='trade preview' && flags[0] && !flags[0].startsWith('-')) flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
+    return op.call(parseOptions(op,flags));
   }
   if (paper) throw new Blocked('invalid_command');
   if (args.length === 2 && args[0] === 'review' && args[1] === '--trade') return review(true);
@@ -127,7 +132,7 @@ function serverOptions(args) {
   if (args.length === 1) return [operations];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
-  if (args.length === 2 && args[1] === '--trade') return [[accounts,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
+  if (args.length === 2 && args[1] === '--trade') return [[accounts,cash,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
     const selected = operations.filter(op => names.has(op.name));
@@ -148,7 +153,7 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','cash','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);

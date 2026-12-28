@@ -90,3 +90,11 @@ test('labeled panel ends before featured market tickers, USD can be a suffix alo
   assert.deepEqual(data.cash, usd('1234.00'));
   assert.deepEqual(data.positions.map(item => item.symbol), ['XYZ']);
 });
+
+test('cash-only Trade reads accept a single visible cash label when the holdings columns have changed',async()=>{
+  await page.goto(address);
+  await page.setContent('<main><section aria-label="Your Holdings">'+cashButton+'<p>Equity prices</p></section></main>');
+  assert.deepEqual(await readTrade(page,650,true),{cash:usd('1234.00')});
+  await page.setContent('<main><section aria-label="Your Holdings">'+cashButton+cashButton+'</section></main>');
+  assert.equal((await readTrade(page,450,true)).cash,null);
+});

@@ -12,7 +12,7 @@ import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashbo
 import { Blocked, reconcilePositions } from './values.js';
 import { readPortfolio } from './portfolio.js';
 import { readActivity } from './activity.js';
-import { readTrade } from './trade.js';
+import { readCashBreakdown, readTrade } from './trade.js';
 import { installBrowser } from './setup.js';
 
 const directory = join(homedir(), '.opensarwa');
@@ -348,7 +348,7 @@ export async function withTradeSession(account, task) {
       const home = await boundedRead(() => readApproved(page,state,'accounts'));
       const trades = home.accounts.filter(a => a.product === 'Trade');
       if (!home.inventory.home_balance_reconciled || trades.length !== 1 ||
-          trades[0].alias !== account || trades[0].balance.currency !== 'USD') {
+          (account!==undefined && trades[0].alias!==account) || trades[0].balance.currency !== 'USD') {
         throw new Blocked('trade_account_required');
       }
       const address = 'https://www.sarwa.co/trade';
@@ -376,7 +376,7 @@ export async function withTradeSession(account, task) {
       }
       validate();
       if (page.url()!==address) throw new Blocked('unverified_address');
-      return work(page,validate);
+      return work(page,validate,trades[0].alias);
     }));
   });
 }
@@ -491,7 +491,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     progress?.('Checking approved accounts on Home.');
     await visit(state.address);
     const selectTable = alias && (scope === 'positions' || scope === 'activity');
-    let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope);
+    let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope==='cash' ? 'details' : scope);
     if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
     const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
     if (alias) {
@@ -518,7 +518,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       }
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
-      await readPortfolio(page, account, state.key, scope, view => inventory(view) === state.inventory, progress);
+      await readPortfolio(page, account, state.key, scope==='cash' ? 'positions' : scope, view => inventory(view) === state.inventory, progress);
       if (scope !== 'snapshot') account.source = 'invest';
     }
     const trades = result.accounts.filter(a => a.product === 'Trade');
@@ -529,9 +529,13 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
         await visit('https://www.sarwa.co/trade');
-        const holdings = await readTrade(page, undefined, scope === 'details',
+        const holdings = await readTrade(page, undefined, scope === 'details' || scope === 'cash',
           scope === 'positions' || verifying ? account.balance : undefined);
         if (holdings?.cash) account.cash = holdings.cash;
+        if (scope==='cash') {
+          await visit('https://www.sarwa.co/trade/cash-breakdown');
+          Object.assign(account,await readCashBreakdown(page,account.cash));
+        }
         if (holdings?.positions?.length) account.positions = holdings.positions;
       }
       if (scope === 'activity' || scope === 'snapshot' || verifying) {

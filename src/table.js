@@ -27,7 +27,8 @@ function details(item) {
 export function table(data) {
   if (data.source==='sarwa_trade') {
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
-      '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee);
+      '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
+      (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares+'\nPrice  '+display(data.price)+'\nBuying power  '+display(data.buying_power) : '');
     return 'Sarwa Trade · '+(data.replayed ? 'Saved receipt · Check current status in Orders' : 'Order status')+'\n'+details(data);
   }
   if (data.status === 'draft') {
@@ -43,6 +44,12 @@ export function table(data) {
     return 'Paper trading · tick ' + data.tick + '\n' + body;
   }
   const lines = [];
+  if (data.accounts?.some(a=>'equities_buying_power' in a)) {
+    return grid([['Account','Cash','Equity buying power','Withdrawable','Held for orders','Crypto buying power'],
+      ...data.accounts.map(a=>[label(a.type),display(a.cash),display(a.equities_buying_power),
+        display(a.available_to_withdraw),display(a.held_for_orders),display(a.crypto_buying_power)])])+
+      '\nBuying power and withdrawable cash overlap. Invest cash stays within its managed portfolio.';
+  }
   if (data.account) {
     lines.push(details(data.account));
     if (data.home_earnings_reconciled === false) lines.push('Earnings withheld because the Home amounts did not reconcile.');

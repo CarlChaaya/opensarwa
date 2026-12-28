@@ -115,13 +115,15 @@ async function submit(args,guided) {
 
 export function tradeOperations(guided=false) {
   const preview=operation({
-    command:'trade preview',name:'sarwa_preview_order',partial:false,params,
-    description:'Open the verified Trade ticket and read its estimate and fee. Stops before placing an order.',
-    data:z.strictObject({source,order:params,estimated_value:money,fee:money,submitted:z.literal(false)}),
-    execute:args=>withTradeSession(args.account,open=>open(async (page,validate)=>{
-      const {review}=await reviewTicket(page,args);
+    command:'trade preview',name:'sarwa_preview_order',partial:false,
+    params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
+    description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. The single Trade account is selected automatically. Never submits.',
+    data:z.strictObject({source,order:params,estimated_value:money,fee:money,estimated_shares:decimal.optional(),
+      buying_power:money.optional(),price:money.optional(),submitted:z.literal(false)}),
+    execute:args=>withTradeSession(args.account,open=>open(async (page,validate,account)=>{
+      const {review}=await reviewTicket(page,args,true);
       validate();
-      return {source:'sarwa_trade',order:args,...review,submitted:false};
+      return {source:'sarwa_trade',order:{...args,account},...review,submitted:false};
     }))
   });
   const place=operation({

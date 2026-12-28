@@ -161,7 +161,7 @@ async function fixture(context,options) {
       const origin = new URL(loginURL).origin;
       if (!options.headless && !options.temporary && !review && url !== loginURL) return route.abort();
       if (options.temporary && url !== loginURL && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
-      if (options.headless && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
+      if (options.headless && ![home, '/trade', '/trade/transactions','/trade/cash-breakdown'].some(dest => url === origin + dest)) return route.abort();
       const views = {
         '/home': '<div><span>Overall balance</span><span>$51.00</span><span>Earnings</span><span>$1.00</span><span>Returns</span></div>' +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>',
@@ -171,12 +171,34 @@ async function fixture(context,options) {
         '/trade/transactions': '<div><div>Time</div><div>Activity Type</div><div>Price</div><div>Amount</div><div>Total Cost/Credit</div></div>' +
           '<button><span>4/1/25 12:00</span><span>Buy XYZ</span><span>$25.00</span><span>2 shares</span><span>-$50.00</span></button>'
       };
-      if (process.env.TEST_TICKET) {
+      if (process.env.TEST_TICKET==='inline') {
+        views['/trade']=`<main><input type="text" aria-label="Search for stocks and crypto" placeholder="Search for an asset">
+          <div id="results" hidden><button id="stock"><span>XYZ</span> Example Index ETF</button><button>XYZG Other ETF</button></div></main>
+          <script>
+          document.querySelector('input').oninput=()=>document.querySelector('#results').hidden=false;
+          document.querySelector('#stock').onclick=()=>{
+            history.pushState(null,'','/trade/asset/XYZ');
+            document.querySelector('main').innerHTML='<h1>Example Index ETF</h1><h3>XYZ</h3><section><button>Buy</button><button>Sell</button>'+
+              '<button>Buy In Dollars</button><input placeholder="0"><div><span>XYZ price</span><span>$100.00</span></div>'+
+              '<div><span>Estimated number of shares</span><span id="estimate">0</span></div>'+
+              '<div><span>Fee</span><button aria-label="Learn more about Fee"></button><span>$1.00</span></div>'+
+              '<div><span>Buying Power</span><h2>$100.00</h2></div><button disabled id="buy">Buy XYZ</button><button>Trade Options</button></section>';
+            document.querySelector('input').oninput=e=>{
+              document.querySelector('#estimate').textContent=String(Number(e.target.value)/100);
+              document.querySelector('#buy').disabled=false;
+            };
+          };
+          </script>`;
+      } else if (process.env.TEST_TICKET) {
         views['/trade']=orderPage;
         if (process.env.TEST_TICKET==='lost') views['/trade']=orderPage.replaceAll("pair('Order ID','venue-123')","pair('Order ID','')");
         if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
       }
       const timing = process.env.TEST_TIMING;
+      views['/trade/cash-breakdown']='<main><h2>Cash Breakdown</h2><div>Total Cash</div><h2>$1.00</h2><div>Cash Balances</div>'+
+        '<div>Total deposits</div><div>$80.00</div><div>Cash available to withdraw</div><div>$0.50</div>'+
+        '<div>Equities buying power</div><div>$0.75</div><div>Funds held against orders</div><div>$0.25</div>'+
+        '<div>Crypto buying power</div><div>$0.33</div></main>';
       if (path === '/home') overviews++;
       if (timing === 'late') {
         views['/trade'] = views['/trade'].replace('1.00 USD','2.00 USD') +

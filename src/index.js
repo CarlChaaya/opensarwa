@@ -1,10 +1,11 @@
 import { accounts } from './accounts.js';
-import { details, positions, activities } from './reads.js';
+import { cash, details, positions, activities } from './reads.js';
 import { createReader } from './reader.js';
 
 function methods(reader) {
   return {
     listAccounts:args => accounts.call(args,reader),
+    getCash:args => cash.call(args,reader),
     getAccount:args => details.call(args,reader),
     listPositions:args => positions.call(args,reader),
     listActivities:args => activities.call(args,reader)
@@ -13,7 +14,7 @@ function methods(reader) {
 
 // One-shot calls release the profile before returning. A client can reuse
 // one browser for a burst of reads and can always be closed explicitly.
-export const {listAccounts,getAccount,listPositions,listActivities} = methods();
+export const {listAccounts,getAccount,getCash,listPositions,listActivities} = methods();
 
 export function createClient() {
   const reader = createReader();

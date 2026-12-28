@@ -33,6 +33,9 @@ test('offline package contains only distribution files and runs outside the sour
   assert.notEqual(pkg.version,'0.3.0-rc.4','Code that can place orders must have its own version.');
   assert.ok(readme.includes(report.filename));
   assert.ok(readme.includes('Development build only'));
+  assert.ok(readme.includes('opensarwa cash'));
+  assert.ok(readme.includes('trade preview SYMBOL --side buy --notional'));
+  assert.ok(readme.includes('sarwa_get_cash'));
   assert.equal(quickStart.split('\n').find(line => line.startsWith('npm install ')),
     'npm install --global --ignore-scripts '+url);
   assert.ok(readme.includes('npm install --ignore-scripts '+url));
@@ -51,6 +54,7 @@ test('offline package contains only distribution files and runs outside the sour
   assert.equal(JSON.parse(invoke('demo')).data.source,'demo');
   assert.equal(JSON.parse(invoke('paper','accounts','list')).data.source,'paper');
   assert.equal(JSON.parse(invoke('trade','submit','--schema')).input.required.includes('client_order_id'),true);
+  assert.equal(JSON.parse(invoke('cash','--schema')).input.additionalProperties,false);
   const result = execFileSync(process.execPath,['--input-type=module','-e',
     'import {demo,createClient} from "opensarwa"; const c=createClient(); await c.close(); console.log((await demo()).data.source)'],{...options,cwd:root});
   assert.equal(result.trim(),'demo');

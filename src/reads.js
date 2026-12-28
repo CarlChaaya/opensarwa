@@ -118,3 +118,22 @@ export const activities = operation({
       accounts:result.accounts.map(a => activityView(a,result,range))};
   }
 });
+
+export const cash = operation({
+  dashboard:true,command:'cash',name:'sarwa_get_cash',params:input({account:id.optional()}),
+  description:'Check cash by account and currency. Trade cash, withdrawable cash and buying power overlap. Never add them together or treat managed Invest cash as spendable in Trade.',
+  data:z.strictObject({retrieved_at:z.iso.datetime(),accounts:z.array(z.strictObject({
+    id,type:account.shape.type,source,valuation_time:valuationTime,cash:money.nullable(),
+    available_to_withdraw:money.nullable(),equities_buying_power:money.nullable(),
+    crypto_buying_power:money.nullable(),held_for_orders:money.nullable()
+  }))}),
+  async execute({account},read=readAccounts) {
+    const result=await read('cash',account);
+    return {retrieved_at:new Date().toISOString(),accounts:result.accounts.map(a=>({
+      id:a.alias,type:accountView(a,result).type,source:origin(a,result),valuation_time:a.valuation_time,
+      cash:a.cash,available_to_withdraw:a.available_to_withdraw,
+      equities_buying_power:a.equities_buying_power ?? null,crypto_buying_power:a.crypto_buying_power ?? null,
+      held_for_orders:a.held_for_orders ?? null
+    }))};
+  }
+});

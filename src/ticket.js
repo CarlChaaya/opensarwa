@@ -60,6 +60,42 @@ function inspect({step,order,original}) {
       }
       return row;
     }
+    // The web asset page can open with a dollar ticket already selected.
+    // "Buy SYMBOL" may be binding. No action on that button is supported.
+    if (location.pathname.startsWith('/trade/asset/')) {
+      if (location.pathname!=='/trade/asset/'+symbol || !headings.includes(symbol)) return false;
+      const modeButton=action(/^Buy In Dollars$/i);
+      if (!modeButton) return false;
+      if (modeButton.error || side!=='buy' || limit || !notional) return invalid;
+      const fields=find(root,'input').filter(el=>el.placeholder==='0' && ['text','tel','number'].includes(el.type));
+      if (fields.length!==1) return fields.length ? invalid : false;
+      if (step==='side') return {inline:true};
+      if (step==='dollars') return fields[0];
+      if (step!=='estimate' || fields[0].value!==notional) return invalid;
+      const buy=buttons.filter(el=>text(el)==='Buy '+symbol);
+      if (buy.length!==1 || buy[0].matches(':disabled,[aria-disabled=true]')) return false;
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      const tokens=[];
+      while (walker.nextNode()) {
+        const el=walker.currentNode.parentElement;
+        if (!visible(el) || el.closest('button,[role=button],script,style,textarea')) continue;
+        const value=walker.currentNode.data.trim().replace(/\s+/g,' ');
+        if (value) tokens.push(value);
+      }
+      function amount(label,usd=true) {
+        const i=tokens.indexOf(label);
+        if (i<0 || i!==tokens.lastIndexOf(label)) return null;
+        const s=tokens[i+1]==='$' ? '$'+tokens[i+2] : tokens[i+1];
+        const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,10})?)$/).exec(s);
+        if (!m) return null;
+        const n=m[1].replaceAll(',','');
+        return usd ? {amount:n,currency:'USD'} : n;
+      }
+      const price=amount(symbol+' price'),estimated_shares=amount('Estimated number of shares',false);
+      const fee=amount('Fee'),buying_power=amount('Buying Power');
+      if (!price || !estimated_shares || !/[1-9]/.test(estimated_shares) || !fee || !buying_power) return false;
+      return {review:{price,estimated_shares,fee,buying_power,estimated_value:{amount:notional,currency:'USD'}}};
+    }
     if (step==='side') {
       if (!headings.includes(symbol) || find(root,'form').length ||
           /\b(close position|short sell|instant order|one.click trading)\b/i.test(text(root))) return false;
@@ -173,12 +209,13 @@ function inspect({step,order,original}) {
   } catch { return invalid; }
 }
 
-export async function reviewTicket(page, order) {
+export async function reviewTicket(page, order, previewOnly=false) {
   const wait = step => page.waitForFunction(inspect,{step,order},{polling:100,timeout:6000});
   async function act(step, fill) {
     const handle=await wait(step);
     try {
       const el=handle.asElement();
+      if (!el && step==='side' && previewOnly && await handle.evaluate(item=>item.inline===true)) return 'inline';
       if (!el) throw new Blocked('order_unverified');
       if (fill) {
         await el.fill(fill,{timeout:3000});
@@ -193,7 +230,13 @@ export async function reviewTicket(page, order) {
     } else {
       await act('search',order.symbol);
       await act('instrument');
-      await act('side');
+      if (await act('side')==='inline') {
+        await act('dollars',order.notional);
+        const estimate=await wait('estimate');
+        const review=await estimate.evaluate(item=>item.review);
+        if (!review) throw new Blocked('order_unverified');
+        return {review};
+      }
       await act('mode');
       await act('size',order.qty ?? order.notional);
       if (order.type==='limit') await act('price',order.limit_price);
@@ -202,7 +245,7 @@ export async function reviewTicket(page, order) {
     const original=await wait(order.id ? 'details' : 'review');
     const review=await original.evaluate(item=>item.review);
     if (!review) throw new Blocked('order_unverified');
-    if (order.id && !order.cancel) return {review};
+    if (previewOnly || (order.id && !order.cancel)) return {review};
     let used=false;
     return {review,async submit() {
       if (used) throw new Blocked('order_changed');

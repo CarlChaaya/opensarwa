@@ -48,6 +48,9 @@ function holdings({expected, cashOnly}) {
     const match = /^Total Cash\s*:\s*(-?)\s*\$?\s*([\d,.]+)\s*USD$/.exec(cashRows[0].text);
     if (match && decimal(match[2])) cash = usd(match[1] + decimal(match[2]));
   }
+  // A uniquely labeled cash control in the scoped holdings panel does
+  // not depend on the layout of the securities table below it.
+  if (cashOnly && cash && scoped.length===1) return {cash};
   const other = parts.filter(p => !cashRows.includes(p));
   const last = other.findIndex(p => /(?:^| )1D$/.test(p.text));
   const header = other.slice(0, last + 1).map(p => p.text).join(' ');
@@ -126,4 +129,53 @@ export async function readTrade(page, timeout = 12_000, cashOnly = false, balanc
   } finally {
     await handle?.dispose();
   }
+}
+
+// Sarwa's Cash Breakdown separates the same dollars into spending limits.
+// Accept amounts only by visible label, never by their position in the list.
+export async function readCashBreakdown(page,expectedCash) {
+  const url=address+'/cash-breakdown';
+  if (page.url()!==url) throw new Blocked('unverified_address');
+  let handle;
+  try {
+    handle=await page.waitForFunction(expected=>{
+      if (location.href!==expected) return {error:'unverified_address'};
+      const visible=el=>el && !el.closest('[hidden],[aria-hidden=true],script,style') &&
+        el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && el.getClientRects().length;
+      const any=css=>[...document.querySelectorAll(css)].some(visible);
+      if (any('input[type=password],input[autocomplete~="one-time-code" i],iframe[title*="captcha" i]')) return {error:'sign_in_required'};
+      if (any('[aria-busy=true],[role=progressbar],[role=dialog],dialog[open]')) return false;
+      const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+      const parts=[];
+      while (walker.nextNode()) {
+        const node=walker.currentNode, label=node.data.trim().replace(/\s+/g,' ');
+        if (label && visible(node.parentElement) && !node.parentElement.closest('button,[role=button]')) parts.push(label);
+      }
+      if (!parts.includes('Cash Breakdown') || !parts.includes('Cash Balances')) return false;
+      function amount(name) {
+        const index=parts.indexOf(name);
+        if (index<0 || index!==parts.lastIndexOf(name)) return null;
+        const raw=parts.slice(index+1,index+3);
+        const text=raw[0]==='$' ? raw.join('') : raw[0];
+        const parsed=/^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)(?: USD)?$/.exec(text);
+        return parsed ? {amount:parsed[1].replaceAll(',',''),currency:'USD'} : null;
+      }
+      const cash=amount('Total Cash');
+      if (!cash) return false;
+      return {cash,available_to_withdraw:amount('Cash available to withdraw'),
+        equities_buying_power:amount('Equities buying power'),held_for_orders:amount('Funds held against orders'),
+        crypto_buying_power:amount('Crypto buying power')};
+    },url,{timeout:6000,polling:200});
+    const data=await handle.jsonValue();
+    if (page.url()!==url) throw new Blocked('unverified_address');
+    if (data.error) throw new Blocked(data.error);
+    const canonical=s=>s.includes('.') ? s.replace(/0+$/,'').replace(/\.$/,'') : s;
+    if (expectedCash && (expectedCash.currency!=='USD' || canonical(data.cash.amount)!==canonical(expectedCash.amount))) {
+      throw new Blocked('cash_changed');
+    }
+    return data;
+  } catch(error) {
+    if (error.name==='TimeoutError' && page.url()===url) return {};
+    throw error;
+  } finally {await handle?.dispose();}
 }

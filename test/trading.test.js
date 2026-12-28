@@ -165,7 +165,7 @@ test('source docs and help distinguish local supervised access from the publishe
   for (const op of ['preview','submit','get','cancel']) {
     assert.ok(readme.includes('trade '+op));
     const {result}=await run(['trade',op,'--schema']);
-    assert.ok(result.input.required.includes('account'));
+    assert.equal(result.input.required.includes('account'),op!=='preview');
     assert.equal(result.input.additionalProperties,false);
   }
   assert.ok(readme.includes('order_uncertain'));
@@ -199,4 +199,18 @@ test('MCP Trade can preview, submit once, look up a partial fill and request can
     assert.equal((await call('get_order',key)).data.filled_qty,'0.5');
     assert.equal((await call('cancel_order',key)).data.status,'cancel_pending');
   } finally {await client.close();}
+});
+
+test('ticker preview on the inline dollar ticket reads fee, shares and buying power without a buy click',async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const {result}=await run(['trade','preview','XYZ','--side','buy','--notional','20'],'',{TEST_TICKET:'inline'});
+  assert.equal(result.status,'ok');
+  assert.equal(result.data.order.account,account);
+  assert.equal(result.data.order.type,'market');
+  assert.equal(result.data.estimated_shares,'0.2');
+  assert.equal(result.data.fee.amount,'1.00');
+  assert.equal(result.data.buying_power.amount,'100.00');
+  assert.equal(result.data.submitted,false);
+  assert.equal(events().split('\n').filter(e=>e==='click').length,1);
 });

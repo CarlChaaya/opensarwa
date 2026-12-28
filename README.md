@@ -215,7 +215,18 @@ Nothing is prefilled. Check the account, symbol, side, size, price and fees in S
 
 ## Supervised trading
 
-> **Development build only · Real money.** The source checkout uses the visible English Sarwa Trade website. It has passed simulated browser tests. The current signed-in web layout and live execution have yet to be verified. Use only where your agreement permits automated order entry. Never place a real order just to test setup.
+> **Development build only · Real money.** The connector uses the visible English Sarwa Trade website. Live submission and cancellation have yet to be verified. Use only where your agreement permits automated order entry. Never place a real order just to test setup.
+
+Once the development package is installed, run `opensarwa login` once. On a Mac you can use `opensarwa login --guided` for local prompts. Use your regular operating system account and leave the browser's credential protection enabled. Later commands reuse the saved session. The optional one-time `verify` check does not save a login.
+
+```sh
+opensarwa cash
+opensarwa trade preview SYMBOL --side buy --notional 20
+```
+
+Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It reads the estimate and fee. On the inline dollar ticket it stops before the **Buy** button. OpenSarwa never presses a potentially binding Buy button to discover what comes next. Submitting on this layout is unavailable until its confirmation flow is verified.
+
+Trade cash, buying power, held funds and withdrawable cash describe overlapping amounts. Managed Invest cash stays within that portfolio. Missing figures are unknown. Use `opensarwa cash --account ACCOUNT_ID` to focus on one account. The Node.js method is `getCash()` and the MCP tool is `sarwa_get_cash` in read and trade modes.
 
 <details>
 <summary><strong>Preview, submit and check an order</strong></summary>
@@ -378,7 +389,7 @@ npm test --offline
 npm pack --ignore-scripts --offline
 ```
 
-The last command creates `opensarwa-0.4.0-dev.0.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-dev.1.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

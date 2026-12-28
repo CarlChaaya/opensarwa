@@ -757,3 +757,28 @@ test('manual Trade review requires an operator and the approved Trade account an
     assert.equal((await command(['review','--trade','--symbol','XYZ'],fixture)).reason,'invalid_command');
   } finally { await command(['disconnect']); }
 });
+
+test('cash via saved login separates Trade buying power from cash, skips activity and supports MCP',async()=>{
+  const visits=join(home,'cash-visits');
+  const extra={TEST_PAGE:'combined',TEST_LOG:visits};
+  await command(['login'],extra);
+  try {
+    const result=await command(['cash'],extra);
+    assert.equal(result.status,'partial');
+    const trade=result.data.accounts.find(a=>a.type==='trade');
+    assert.equal(trade.cash.amount,'1.00');
+    assert.equal(trade.equities_buying_power.amount,'0.75');
+    assert.equal(trade.available_to_withdraw.amount,'0.50');
+    assert.equal(trade.held_for_orders.amount,'0.25');
+    assert.equal(trade.crypto_buying_power.amount,'0.33');
+    assert.equal(result.data.accounts.find(a=>a.type==='invest').cash.amount,'25.00');
+    assert.doesNotMatch(readFileSync(visits,'utf8'),/transactions/);
+    assert.doesNotMatch(JSON.stringify(result),/net_deposits|activity|positions|XYZ/);
+    const client=new Client({name:'cash',version:'1'});
+    try {
+      await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--tools','sarwa_get_cash'],env:{...env,...extra}}));
+      const output=await client.callTool({name:'sarwa_get_cash',arguments:{account:trade.id}});
+      assert.deepEqual(output.structuredContent.data.accounts,[trade]);
+    } finally {await client.close();}
+  } finally {await command(['disconnect']);}
+});

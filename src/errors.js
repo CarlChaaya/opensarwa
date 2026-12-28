@@ -29,6 +29,7 @@ export const explanations = {
   invalid_arguments: 'Check the operation parameters with --schema or --help.',
   invalid_result: 'The result did not match its schema. No values were returned.',
   balance_mismatch: 'The visible balances do not match the overall balance. Check the dashboard.',
+  cash_changed: 'Trade cash changed between the holdings and cash views. Refresh to verify the balance.',
   invalid_command: 'Run opensarwa --help to see the accepted commands.',
   terminal_required: 'Use a private interactive terminal for sign-in.',
   permission_required: 'Access is off. If your agreements permit it, run opensarwa login in a private terminal.',
