@@ -27,6 +27,18 @@ function inspect({step,order,original,diagnose=false}) {
   const final = buttons.filter(el=>named(el,/^(place order|confirm order|submit order)$/i));
   const match = candidates => candidates.length > 1 ? invalid : candidates[0] || false;
   const action = pattern => match(buttons.filter(el=>named(el,pattern)));
+  // Re-read the empty ticket and its side selector in the same task that
+  // switches sides. A rerender can turn a previously safe tab into an action.
+  function chooseSide(el) {
+    if (!el || el.error || el.form || el.closest('form,a,[aria-disabled=true]') ||
+        el.matches(':disabled,[form],[formaction],[type=submit],[type=reset]') ||
+        el.querySelector('a,button,input,select,textarea')) return invalid;
+    if (!original) return el;
+    const rect=el.getBoundingClientRect();
+    if (el!==original || !el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
+    el.click();
+    return {clicked:true};
+  }
   const field = pattern => match(find(root,'input').filter(el =>
     ['text','number','search','tel'].includes(el.type) &&
     [el.ariaLabel,el.placeholder,...[...el.labels].filter(visible).map(text)].some(v=>v && pattern.test(v.trim()))));
@@ -148,6 +160,11 @@ function inspect({step,order,original,diagnose=false}) {
       const fields=find(root,'input').filter(el=>el.placeholder==='0' && ['text','tel','number'].includes(el.type));
       if (fields.length!==1) return fields.length ? invalid : false;
       const current=text(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
+      function ticketPanel(submit) {
+        let panel=fields[0].parentElement;
+        while (panel && !(panel.contains(modeButton) && panel.contains(submit))) panel=panel.parentElement;
+        return panel && root.contains(panel) ? panel : null;
+      }
       if (['side','inlineSide','inlineMode'].includes(step)) {
         if (fields[0].value && !/^0(?:\.0+)?$/.test(fields[0].value)) return invalid;
         if (step==='side') return {inline:true};
@@ -160,18 +177,22 @@ function inspect({step,order,original,diagnose=false}) {
           if (!selector || (!selector.error && selector.matches(':disabled,[aria-disabled=true]'))) {
             return side==='sell' ? {missing:'sell'} : invalid;
           }
-          if (selector.error || selector.form || selector.closest('form,a,[aria-disabled=true]') ||
-              selector.querySelector('a,button,input,select,textarea') ||
-              selector.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]')) return invalid;
+          if (selector.error || selector.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]')) return invalid;
+          const opposite=(side==='sell'?'Buy ':'Sell ')+symbol;
+          const submit=match(buttons.filter(el=>text(el)===opposite && (!el.ariaLabel || el.ariaLabel.trim()===opposite)));
+          if (!submit || submit.error || !submit.matches(':disabled,[aria-disabled=true]')) return invalid;
+          const panel=ticketPanel(submit);
+          if (!panel || panel===root || !panel.contains(selector) || panel.closest('form,a') ||
+              find(panel,'input,select,textarea,[contenteditable=true]').length!==1) return invalid;
           const group=selector.closest('[role=tablist]');
           if (group && selector.matches('[role=tab]:not([aria-selected])')) {
             const tabs=find(group,'[role=tab]');
             const other=tabs.find(tab=>tab!==selector);
             return tabs.length===2 && other?.matches('[aria-selected=true]') &&
-              named(other,side==='sell'?/^Buy$/i:/^Sell$/i) ? selector : invalid;
+              named(other,side==='sell'?/^Buy$/i:/^Sell$/i) ? chooseSide(selector) : invalid;
           }
           return selector.matches('[role=tab][aria-selected=false],[role=tab][data-state=inactive],'+
-            '[role=radio][aria-checked=false],button[aria-pressed=false],[role=button][aria-pressed=false]') ? selector : invalid;
+            '[role=radio][aria-checked=false],button[aria-pressed=false],[role=button][aria-pressed=false]') ? chooseSide(selector) : invalid;
         }
         if (!correctSide) return false;
         if (current===expectedMode.toLowerCase()) return {ready:true};
@@ -188,9 +209,8 @@ function inspect({step,order,original,diagnose=false}) {
       if (submit.length!==1 || submit[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
       // Keep quote labels inside the ticket. Portfolio information elsewhere
       // on the asset page can also contain the word "Fee".
-      let panel=fields[0].parentElement;
-      while (panel && !(panel.contains(modeButton) && panel.contains(submit[0]))) panel=panel.parentElement;
-      if (!panel || !root.contains(panel) ||
+      const panel=ticketPanel(submit[0]);
+      if (!panel ||
           submit[0].form || submit[0].closest('a,form') || fields[0].disabled || fields[0].readOnly ||
           find(panel,'input,select,textarea,[contenteditable=true]').length!==1 ||
           find(root,'[aria-label*="switch account" i],[aria-label*="select account" i]').length) return invalid;
@@ -246,7 +266,10 @@ function inspect({step,order,original,diagnose=false}) {
     if (step==='side') {
       if (!headings.includes(symbol) || find(root,'form').length ||
           /\b(close position|short sell|instant order|one.click trading)\b/i.test(text(root))) return false;
-      return action(side==='buy' ? /^Buy$/i : /^Sell$/i);
+      const opener=action(side==='buy' ? /^Buy$/i : /^Sell$/i);
+      if (!opener || opener.error) return opener;
+      return opener.matches('[aria-haspopup=menu],[aria-haspopup=listbox],[aria-haspopup=dialog]') &&
+        !find(root,'input:not([type=search]),textarea,select,[contenteditable=true]').length ? chooseSide(opener) : invalid;
     }
     if (!ticketHeading) return false;
     if (step==='mode') {
@@ -406,7 +429,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
         }
         await el.fill(fill,{timeout:3000});
         if (await el.inputValue()!==fill) throw new Blocked('order_unverified');
-      } else if (step==='select') {
+      } else if (['select','side','inlineSide'].includes(step)) {
         await el.scrollIntoViewIfNeeded({timeout:3000});
         const result=await page.evaluate(inspect,{step,order,original:handle});
         if (!result?.clicked) throw new Blocked('order_unverified');

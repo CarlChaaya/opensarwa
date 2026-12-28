@@ -222,6 +222,39 @@ test('preview cannot activate a search result or ticket control tied to a form',
   }
 });
 
+test('a separate order menu needs explicit navigation semantics on either side',async()=>{
+  for (const side of ['buy','sell']) {
+    await start();
+    await page.evaluate(side=>{
+      document.querySelector('#result').addEventListener('click',()=>{
+        const button=document.getElementById(side);
+        button.removeAttribute('aria-haspopup');
+        button.addEventListener('click',()=>window.unsafe=true);
+      });
+    },side);
+    await assert.rejects(reviewTicket(page,{...request,side},true),{message:'trade_ticket_unavailable'});
+    assert.equal(await page.evaluate(()=>!!window.unsafe),false);
+  }
+});
+
+test('the selected side must still be a navigation control at the instant of dispatch',async()=>{
+  await start();
+  const wait=page.waitForFunction.bind(page);
+  page.waitForFunction=async(fn,args,options)=>{
+    const handle=await wait(fn,args,options);
+    if (args.step==='side') await page.evaluate(()=>{
+      const buy=document.getElementById('buy');
+      buy.textContent='Buy XYZ';
+      buy.onclick=()=>window.unsafe=true;
+    });
+    return handle;
+  };
+  try {
+    await assert.rejects(reviewTicket(page,request,true),{message:'trade_ticket_unavailable'});
+    assert.equal(await page.evaluate(()=>!!window.unsafe),false);
+  } finally {page.waitForFunction=wait;}
+});
+
 test('stock orders stop at an exact review and only submit the same ticket once',async () => {
   for (const order of [request,{...request,type:'market',side:'sell',limit_price:undefined},
       {...request,type:'market',notional:'20.00',qty:undefined,limit_price:undefined}]) {

@@ -84,7 +84,8 @@ byId('orders').onclick=()=>{
 const search=document.querySelector('input');
 search.oninput=()=>byId('result').hidden=search.value!=='XYZ';
 byId('result').onclick=()=> {
-  show('XYZ','<div>ETF</div>'+button('buy','Buy')+button('sell','Sell'));
+  show('XYZ','<div>ETF</div><button type="button" aria-haspopup="menu" id="buy">Buy</button>'+
+    '<button type="button" aria-haspopup="menu" id="sell">Sell</button>');
   for (const side of ['Buy','Sell']) byId(side.toLowerCase()).onclick=()=>choose(side);
 };
 function choose(side) {

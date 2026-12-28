@@ -400,7 +400,7 @@ test('sell preview distinguishes a plain action, a missing selector and a verifi
   const args=['trade','preview','XYZ','--side','sell','--qty','0.2'];
   for (const [kind,reason] of [['plain','trade_side_unverified'],['absent','trade_sell_unavailable'],
       ['radio',null],['not-selected',null],['labelled-pair',null],['unlabelled-pair','trade_side_unverified'],
-      ['disabled','trade_sell_unavailable']]) {
+      ['disabled','trade_sell_unavailable'],['ready-buy','trade_side_unverified'],['detached','trade_side_unverified']]) {
     const prior=events().length;
     const {result}=await run(args,'',{TEST_TICKET:'inline',TEST_SHARES:kind});
     if (reason) assert.equal(result.error?.reason,reason,kind);

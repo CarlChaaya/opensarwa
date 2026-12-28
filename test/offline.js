@@ -276,6 +276,9 @@ async function fixture(context,options) {
             .replace('<span>Quantity</span><span>0.2</span>','<span>Quantity</span><span>0.200001234</span>')
             .replace('<span>Status</span><span>Pending</span>', '<span>Status</span><span>Filled</span></div><div><span>Filled quantity</span><span>0.200001234</span></div><div><span>Average fill price</span><span>$100.00</span>');
           if (kind==='plain') views['/trade']=views['/trade'].replace(plain,'id="sell"');
+          if (kind==='ready-buy') views['/trade']=views['/trade'].replace('disabled id="buy"','id="buy"');
+          if (kind==='detached') views['/trade']=views['/trade'].replace('<section><button role="tab"', '<button role="tab"')
+            .replace('<button aria-haspopup="menu"', '<section><button aria-haspopup="menu"');
           if (kind==='absent') views['/trade']=views['/trade'].replace(plain,'id="sell" hidden');
           if (kind==='disabled') views['/trade']=views['/trade'].replace(plain,plain+' disabled');
           if (kind==='radio') views['/trade']=views['/trade'].replace(plain,'id="sell" role="radio" aria-checked="false"');
