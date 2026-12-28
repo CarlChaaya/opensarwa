@@ -115,3 +115,17 @@ test('cash breakdown scopes a labeled panel independently of its heading and rec
   await page.setContent(panel.replace('Crypto buying power','Equities buying power'));
   assert.equal((await readCashBreakdown(page,usd('1234'))).equities_buying_power,null);
 });
+
+test('cash breakdown accepts a named dialog and visible button rows but never combines it with background content',async()=>{
+  await page.goto(address+'/cash-breakdown');
+  await page.setContent('<div>Cash available to withdraw $777.00</div><div role="dialog" aria-label="Cash Breakdown">'+
+    '<div>Total Cash</div><h2>USD 100.00</h2><button>Cash Balances</button>'+
+    '<div role="button">Cash available to withdraw <span>$10.00</span></div>'+
+    '<div>Equities buying power</div><div>$90.00</div>'+
+    '<div>Funds held against orders</div><div>$0.00</div>'+
+    '<div>Crypto buying power</div><div>$8.00</div></div>');
+  const result=await readCashBreakdown(page,usd('100'));
+  assert.deepEqual(result.cash,usd('100.00'));
+  assert.deepEqual(result.available_to_withdraw,usd('10.00'));
+  assert.deepEqual(result.held_for_orders,usd('0.00'));
+});

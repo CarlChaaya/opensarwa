@@ -53,6 +53,10 @@ export function table(data) {
         if (a.available_to_withdraw) lines.push(label(a.type)+' · Withdrawable  '+display(a.available_to_withdraw));
         continue;
       }
+      if (!a.equities_buying_power && !a.available_to_withdraw && !a.held_for_orders && !a.crypto_buying_power) {
+        lines.push('Trade limits unavailable. Open Total Cash in Sarwa Trade for buying power and withdrawals.');
+        continue;
+      }
       lines.push('', 'Trade',grid([
         ['Equity buying power',display(a.equities_buying_power)],
         ['Withdrawable',display(a.available_to_withdraw)],

@@ -1,6 +1,6 @@
 {
   "name": "opensarwa",
-  "version": "0.4.0-dev.6",
+  "version": "0.4.0-dev.8",
   "private": true,
   "description": "Independent Sarwa CLI, MCP server and Node.js library for account access, supervised Trade orders and paper trading",
   "repository": { "type": "git", "url": "git+https://github.com/CarlChaaya/opensarwa.git" },

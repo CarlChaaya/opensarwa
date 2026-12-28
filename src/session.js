@@ -164,8 +164,8 @@ function inventory(snapshot) {
   return createHash('sha256').update(JSON.stringify(approved)).digest('hex');
 }
 
-async function openPage(page, address) {
-  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:45_000 }).catch(error => {
+async function openPage(page, address, waitUntil='domcontentloaded') {
+  const response = await page.goto(address, {waitUntil,timeout:45_000}).catch(error => {
     if (error.name === 'TimeoutError') throw new Blocked(address === loginURL ? 'login_timeout' : 'timeout');
     throw error;
   });
@@ -207,7 +207,7 @@ async function openTrade(page) {
     if (!valid) return openPage(page,tradeURL);
     await control.click({timeout:3000});
   } finally {await control.dispose();}
-  await page.waitForURL(tradeURL,{timeout:10000,waitUntil:'domcontentloaded'});
+  await page.waitForURL(tradeURL,{timeout:10000,waitUntil:'commit'});
 }
 
 export async function macApproval(stage, signal, products = []) {
@@ -494,13 +494,16 @@ export async function verify(guided = false, saved = false) {
 
 async function readApproved(page,state,scope,alias,progress,checkpoint) {
   const verifying = scope === 'verify';
+  const home = new URL(state.address).pathname==='/home';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
   let pending, rejected;
   async function visit(address) {
     if (rejected) throw new Blocked(rejected);
     pending = address;
-    await openPage(page, address);
+    // Home has its own readiness check. A deferred script can delay
+    // DOMContentLoaded even after all approved cards and totals are visible.
+    await openPage(page, address, home && address===state.address ? 'commit' : 'domcontentloaded');
     if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
   }
   const guard = route => {
@@ -523,7 +526,8 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     progress?.('Checking approved accounts on Home.');
     await visit(state.address);
     const selectTable = alias && (scope === 'positions' || scope === 'activity');
-    let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope==='cash' ? 'details' : scope);
+    let result = await readDashboard(page, state.address, state.key, home ? 65000 : undefined,
+      selectTable ? 'accounts' : scope==='cash' ? 'details' : scope);
     if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
     const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
     if (alias) {

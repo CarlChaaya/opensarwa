@@ -391,7 +391,7 @@ npm test --offline
 npm pack --ignore-scripts --offline
 ```
 
-The last command creates `opensarwa-0.4.0-dev.6.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-dev.8.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

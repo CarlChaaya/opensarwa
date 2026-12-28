@@ -803,3 +803,15 @@ test('Trade navigation reads the verified cash breakdown without reloading the a
     assert.equal(readFileSync(visits,'utf8'),'/home\nclick\nclick\n/home\nclick\n/trade/transactions\n');
   } finally {await command(['disconnect']);}
 });
+
+test('a pending deferred script cannot stall an already rendered and verified Home',async()=>{
+  const extra={TEST_PAGE:'cards',TEST_DEFER:'1',TEST_LOG:join(home,'deferred')};
+  await command(['login'],extra);
+  try {
+    const result=await command(['accounts','list'],extra);
+    assert.equal(result.status,'partial');
+    assert.equal(result.data.accounts[0].type,'trade');
+    assert.equal(readFileSync(extra.TEST_LOG,'utf8'),'/home\n/delayed.js\n');
+    assert.equal((await command(['accounts','list'],{...extra,TEST_STATUS:'401'})).error.reason,'sign_in_required');
+  } finally {await command(['disconnect']);}
+});

@@ -69,3 +69,13 @@ test('cash table keeps withdrawal amounts from other account types when availabl
   assert.match(text,/Withdrawable +55.00 USD/);
   assert.doesNotMatch(text,/buying power|unknown/);
 });
+
+test('an unavailable Trade breakdown gives one next step and never substitutes cash or zero',async()=>{
+  const {table}=await import('../src/table.js');
+  const row={type:'trade',cash:{amount:'35.00',currency:'USD'},equities_buying_power:null,
+    crypto_buying_power:null,available_to_withdraw:null,held_for_orders:null};
+  const text=table({accounts:[row],retrieved_at:'2025-03-01T12:00:00Z'});
+  assert.match(text,/Trade limits unavailable.*Total Cash/);
+  assert.doesNotMatch(text,/unknown|0\.00 USD/);
+  assert.equal(text.split('35.00 USD').length,2);
+});

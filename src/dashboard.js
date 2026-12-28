@@ -27,6 +27,7 @@ export function waitForOverview(page, timeout = 600_000) {
 // Never follow links, open menus, inspect login fields or collect page HTML.
 function inventory({address, settling, scope, target}) {
   if (location.href !== address) return false;
+  if (document.readyState==='loading') return settling ? false : {error:'loading'};
   const visible = node => node && !node.closest('[hidden],[aria-hidden="true"]') &&
     node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && node.getClientRects().length;
   const all = (root, css) => [...root.querySelectorAll(css)].filter(visible);

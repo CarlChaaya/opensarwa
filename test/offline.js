@@ -141,6 +141,11 @@ async function fixture(context,options) {
   if (process.env.TEST_PAGE === 'timeout') {
     context.pages()[0].goto = async () => { throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'}); };
   }
+  if (options.headless && process.env.TEST_DEFER) {
+    const [page]=context.pages();
+    const goto=page.goto.bind(page);
+    page.goto=(url,settings)=>goto(url,{...settings,timeout:1500});
+  }
   if ((options.headless || review) && process.env.TEST_LOG) {
     context.on('request', request => appendFileSync(process.env.TEST_LOG, new URL(request.url()).pathname + '\n'));
     await context.exposeBinding('unexpectedClick', () => appendFileSync(process.env.TEST_LOG, 'click\n'));
@@ -152,6 +157,10 @@ async function fixture(context,options) {
   let overviews = 0;
   await context.route('**/*', route => {
     const url = route.request().url();
+    if (process.env.TEST_DEFER && url.endsWith('/delayed.js')) {
+      // Leave an unrelated deferred script pending until the context closes.
+      return;
+    }
     if (process.env.TEST_ASSETS && url.endsWith('/decorative.png')) {
       appendFileSync(join(home,'assets'),'loaded');
       return route.abort();
@@ -268,6 +277,9 @@ async function fixture(context,options) {
       }
       if (process.env.TEST_ASSETS && options.headless) {
         for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';
+      }
+      if (process.env.TEST_DEFER && options.headless) {
+        views['/home']+='<script defer src="/delayed.js"></script>';
       }
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });

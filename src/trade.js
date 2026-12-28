@@ -167,23 +167,34 @@ export async function readCashBreakdown(page,expectedCash) {
         el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && el.getClientRects().length;
       const any=css=>[...document.querySelectorAll(css)].some(visible);
       if (any('input[type=password],input[autocomplete~="one-time-code" i],iframe[title*="captcha" i]')) return {error:'sign_in_required'};
-      if (any('[aria-busy=true],[role=progressbar],[role=dialog],dialog[open]')) return false;
-      const panels=[...document.querySelectorAll('[aria-label="Cash Breakdown" i]')].filter(el=>
+      const dialogs=[...document.querySelectorAll('[role=dialog],dialog[open]')].filter(visible);
+      if (dialogs.length>1) return false;
+      const root=dialogs[0] ?? document.body;
+      const named='[aria-label="Cash Breakdown" i]';
+      const title=[...root.querySelectorAll('h1,h2,h3,h4,[role=heading]')].some(el=>
+        visible(el) && /^Cash Breakdown$/i.test(el.innerText.trim()));
+      if (dialogs.length && !title && !root.matches(named)) return false;
+      const panels=[...root.querySelectorAll(named)].filter(el=>
         visible(el) && !el.matches('button,[role=button],h1,h2,h3,h4,[role=heading]'));
       if (panels.length>1) return false;
-      const walker=document.createTreeWalker(panels[0] ?? document.body,NodeFilter.SHOW_TEXT);
+      const panel=panels[0] ?? root;
+      const busy='[aria-busy=true],[role=progressbar]';
+      if (panel.closest(busy) || [...panel.querySelectorAll(busy)].some(visible)) return false;
+      const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
       const parts=[];
       while (walker.nextNode()) {
         const node=walker.currentNode, label=node.data.trim().replace(/\s+/g,' ');
-        if (label && visible(node.parentElement) && !node.parentElement.closest('button,[role=button]')) parts.push(label);
+        if (label && visible(node.parentElement) &&
+            !node.parentElement.closest('input,textarea,select,svg,[contenteditable]')) parts.push(label);
       }
       const labels=' '+parts.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
-      if ((!panels.length && !labels.includes(' cash breakdown ')) || !labels.includes(' cash balances ')) return false;
+      if ((!panel.matches(named) && !title && !labels.includes(' cash breakdown ')) || !labels.includes(' cash balances ')) return false;
       function amount(name) {
         const key=' '+name.toLowerCase()+' ';
         const index=labels.indexOf(key);
         if (index<0 || index!==labels.lastIndexOf(key)) return null;
-        const [text,suffix]=labels.slice(index+key.length).split(' ',2);
+        const after=labels.slice(index+key.length);
+        const [text,suffix]=after.replace(/^usd /,'$').split(' ',2);
         const parsed=/^(\$?)((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/.exec(text);
         if (!parsed || (!parsed[1] && suffix!=='usd') || suffix==='aed') return null;
         return {amount:parsed[2].replaceAll(',',''),currency:'USD'};
