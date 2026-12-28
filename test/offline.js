@@ -6,11 +6,29 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
-import { account, dashboard, investHome, section } from './fixtures.js';
+import { account, dashboard, investHome, orderPage, section } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
 if (process.env.TEST_TTY) process.stdout.isTTY = true;
+if (process.env.TEST_TICKET) {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (file,args,opts) => {
+    if (file !== '/usr/bin/swift') return spawn(file,args,opts);
+    assert.ok(['trade-submit','trade-cancel'].includes(args[1]));
+    if (process.env.TEST_TICKET==='accepted') {
+      // The test-only child checks the exact confirmation shown to the operator.
+      const review=args[1]==='trade-submit' ? ['BUY XYZ','2 shares','10.00 USD','1.00 USD','mcp-1'] :
+        ['CANCEL REAL ORDER','venue-123','BUY XYZ','Filled shares 0.5'];
+      return spawn(process.execPath,['-e',`
+        const text=require('node:fs').readFileSync(0,'utf8');
+        process.exitCode=${JSON.stringify(review)}.every(field=>text.includes(field)) ? 0 : 2;
+      `],opts);
+    }
+    return spawn(process.execPath,['-e','process.stdin.resume();process.exitCode=2'],opts);
+  };
+  syncBuiltinESMExports();
+}
 // Simulate first use without invoking an installer or changing the real browser cache.
 if (process.env.TEST_INSTALL) {
   const installed = chromium.executablePath.bind(chromium);
@@ -81,6 +99,14 @@ chromium.launchPersistentContext = async (profile, options) => {
 
 async function fixture(context,options) {
   const address = new URL('/dashboard', loginURL).href;
+  if (process.env.TEST_TICKET==='stale' && options.headless) {
+    const [page]=context.pages();
+    const evaluate=page.evaluate.bind(page);
+    page.evaluate=async (fn,args)=>{
+      if (args?.step==='commit') await evaluate(()=>document.querySelector('#place').disabled=true);
+      return evaluate(fn,args);
+    };
+  }
   const review = process.argv[2] === 'review';
   if (review) {
     context.pages()[0].on('domcontentloaded', () => {
@@ -145,6 +171,11 @@ async function fixture(context,options) {
         '/trade/transactions': '<div><div>Time</div><div>Activity Type</div><div>Price</div><div>Amount</div><div>Total Cost/Credit</div></div>' +
           '<button><span>4/1/25 12:00</span><span>Buy XYZ</span><span>$25.00</span><span>2 shares</span><span>-$50.00</span></button>'
       };
+      if (process.env.TEST_TICKET) {
+        views['/trade']=orderPage;
+        if (process.env.TEST_TICKET==='lost') views['/trade']=orderPage.replaceAll("pair('Order ID','venue-123')","pair('Order ID','')");
+        if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
+      }
       const timing = process.env.TEST_TIMING;
       if (path === '/home') overviews++;
       if (timing === 'late') {
@@ -188,7 +219,7 @@ async function fixture(context,options) {
   return context;
 }
 
-if (['login','verify','review'].includes(process.argv[2])) {
+if (['login','verify','review','trade'].includes(process.argv[2])) {
   process.stdin.isTTY = true;
   process.stderr.isTTY = true;
 }

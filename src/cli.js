@@ -5,6 +5,7 @@ import { clientConfig, installBrowser } from './setup.js';
 import { details, positions, activities } from './reads.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
+import { tradeOperations } from './execution.js';
 import { table, verificationTable } from './table.js';
 import { run } from './errors.js';
 import { Blocked } from './values.js';
@@ -23,7 +24,7 @@ verify for a one-time check or opensarwa demo for sample data.
 Account reads display tables in Terminal and JSON when piped.
 
 opensarwa demo --format table
-opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper]
+opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper | --trade]
 opensarwa browser install [--dry-run]
 opensarwa verify [--saved | --guided | --confirm-permission]
 opensarwa mcp --demo
@@ -33,6 +34,11 @@ opensarwa positions list [--account <id>]
 opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
 opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
 opensarwa review --trade                 Open Sarwa Trade for manual review only
+opensarwa trade preview --account <id> --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]
+opensarwa trade submit <same options> --client-order-id <unique-id>
+opensarwa trade get --account <id> --id <Sarwa-order-id>
+opensarwa trade cancel --account <id> --id <Sarwa-order-id>
+opensarwa mcp --trade                    Separate supervised trading mode (Mac)
 opensarwa doctor | status | login [--renew | --guided | --confirm-permission] | review | snapshot | disconnect
 opensarwa mcp [--tools sarwa_list_accounts,sarwa_list_positions]
 opensarwa paper accounts list | paper accounts get --account paper-usd
@@ -41,7 +47,8 @@ opensarwa paper market step | paper positions list | paper activities list | pap
 opensarwa mcp --paper
 
 Add --help for usage or --schema for a JSON contract. Paper trading uses
-synthetic TEST and FUND quotes. No command can submit an order to Sarwa.
+synthetic TEST and FUND quotes. Trade submission uses real money and requires
+local approval. Never send a second order after an uncertain result.
 
 Use login only after verifying permission for automated reads and data processing.
 Enter credentials only in the dedicated browser. Financial results are private.
@@ -81,7 +88,8 @@ async function dispatch(args) {
       (args.length === 2 || (args.length === 3 && args[2] === '--dry-run'))) return installBrowser(args.length === 3);
   const paper = args[0] === 'paper';
   if (paper) args = args.slice(1);
-  const op = args.length >= 2 && (paper ? paperOperations() : operations).find(o => o.command === args.slice(0,2).join(' '));
+  const commands = paper ? paperOperations() : args[0]==='trade' ? tradeOperations() : operations;
+  const op = args.length >= 2 && commands.find(o => o.command === args.slice(0,2).join(' '));
   if (op) {
     if (args.length === 3 && args[2] === '--schema') {
       return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
@@ -119,6 +127,7 @@ function serverOptions(args) {
   if (args.length === 1) return [operations];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
+  if (args.length === 2 && args[1] === '--trade') return [[accounts,...tradeOperations(true)],{trade:true,includeSnapshot:false}];
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
     const selected = operations.filter(op => names.has(op.name));
@@ -139,7 +148,7 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','positions','activities','orders','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','positions','activities','orders','trade','demo','paper'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);

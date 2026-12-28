@@ -22,3 +22,4 @@ export function createClient() {
 export { demo } from './accounts.js';
 export { createPaperClient } from './paper.js';
 export { prepareOrder } from './orders.js';
+export { createTradingClient } from './execution.js';

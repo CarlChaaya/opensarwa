@@ -55,3 +55,61 @@ export const investHome = overview + '<script>' + [
   JSON.stringify('<div>Transactions</div><div>Feb 3, 2026</div><button>Dividends received $1.20</button>') +
   ';setTimeout(()=>document.body.innerHTML += "<button>Deposits received $50.00</button>",150)}'
 ].join('\n') + '</script>';
+
+// Local page with the visible stages of a Trade order. Never loads resources.
+export const orderPage = `<main><h1>Sarwa Trade</h1><input type="search" placeholder="Search stocks and ETFs">
+  <button role="tab" id="orders">Orders</button>
+  <button hidden id="result"><span>XYZ</span> Example • ETF</button></main>
+<script>
+const root=document.querySelector('main');
+const byId=id=>document.getElementById(id);
+const show=(title,body)=>{root.innerHTML='<h1>'+title+'</h1>'+body};
+const pair=(name,value)=>'<div><span>'+name+'</span><span>'+value+'</span></div>';
+const button=(id,name)=>'<button type="button" id="'+id+'">'+name+'</button>';
+byId('orders').onclick=()=>{
+  show('Orders',button('open','Order details venue-123')+button('other','Order details venue-1234'));
+  byId('open').onclick=()=>{
+    function details(status) {
+      show('Order details',pair('Order ID','venue-123')+pair('Symbol','XYZ')+pair('Order type','Limit buy')+
+        pair('Quantity','2')+pair('Limit price','$10.00')+pair('Filled quantity','0.5')+
+        pair('Average fill price','$9.98')+pair('Order status',status)+button('cancel','Cancel Order'));
+    }
+    details('Partially filled');
+    byId('cancel').onclick=()=>{
+      window.cancelled=(window.cancelled||0)+1;
+      details('Pending cancellation');
+    };
+  };
+};
+const search=document.querySelector('input');
+search.oninput=()=>byId('result').hidden=search.value!=='XYZ';
+byId('result').onclick=()=> {
+  show('XYZ','<div>ETF</div>'+button('buy','Buy')+button('sell','Sell'));
+  for (const side of ['Buy','Sell']) byId(side.toLowerCase()).onclick=()=>choose(side);
+};
+function choose(side) {
+  show(side+' XYZ','<h2>Market Order</h2>'+button('shares',side+' in Shares')+
+    button('dollars',side+' in Dollars')+'<h2>Conditional Order</h2>'+button('limit','Limit Order'));
+  for (const mode of ['shares','dollars','limit']) byId(mode).onclick=()=>form(side,mode);
+}
+function form(side,mode) {
+  const field=mode==='dollars'?'Amount in USD':'Number of shares';
+  const limit=mode==='limit';
+  show(side+' XYZ '+(limit?'Limit Order':mode==='shares'?'in Shares':'in Dollars'),
+    '<label>'+field+'<input type="text" id="size"></label>'+
+    (limit?'<label>Limit price<input type="text" id="price"></label>':'')+
+    button('review','Review Order'));
+  byId('review').onclick=()=> {
+    const size=byId('size').value, price=byId('price')?.value;
+    const details=pair('Symbol','XYZ')+pair('Order type',(limit?'Limit ':'Market ')+side.toLowerCase())+
+      pair(field,(mode==='dollars'?'$':'')+size)+(limit?pair('Limit price','$'+price):'');
+    show('Review Order',details+pair(side==='Buy'?'Estimated cost':'Estimated value','$20.00 USD')+
+      pair('Trading fee','$1.00')+(side==='Buy'?pair('Cash available to trade','$100.00'):pair('Units Available','3'))+
+      button('place','Place Order'));
+    byId('place').onclick=()=> {
+      window.placed=(window.placed||0)+1;
+      show('Order Placed',details+pair('Order ID','venue-123')+pair('Status','Order Pending'));
+    };
+  };
+}
+</script>`;

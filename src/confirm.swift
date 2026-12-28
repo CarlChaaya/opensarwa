@@ -8,6 +8,17 @@ let once = stage.hasSuffix("-once")
 let alert = NSAlert()
 alert.window.level = .floating
 alert.window.collectionBehavior = [.moveToActiveSpace]
+if stage == "trade-submit" || stage == "trade-cancel" {
+    let terms = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+    guard !terms.isEmpty && terms.count < 1200 else {exit(2)}
+    alert.alertStyle = .warning
+    alert.messageText = stage == "trade-submit" ? "Place a real Sarwa Trade order?" : "Request cancellation in Sarwa Trade?"
+    alert.informativeText = terms
+    alert.addButton(withTitle:"Stop").keyEquivalent = "\r"
+    alert.addButton(withTitle:stage == "trade-submit" ? "Place real order" : "Request cancellation").keyEquivalent = ""
+    app.activate(ignoringOtherApps:true)
+    exit(alert.runModal() == .alertSecondButtonReturn ? 0 : 2)
+}
 if review {
     alert.messageText = "Review Sarwa access"
     alert.informativeText = "Sign in privately on www.sarwa.co in the separate window. Check your agreements for automated reads, local session storage and use by your chosen client.\n\nWhen all authorized accounts are visible, continue only if allowed. If unsure, stop here. No dashboard data has been read yet."

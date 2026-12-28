@@ -12,7 +12,7 @@
 
 > How much do I have across Trade, Invest and Save? Show each balance, its currency and the valuation date if available.
 
-OpenSarwa runs on your computer and reads the English Sarwa dashboard. You can [prepare an order](#prepare-an-order) locally and confirm it yourself in Sarwa Trade, or [practice with simulated money](#paper-trading). This project is independent of Sarwa.
+OpenSarwa runs on your computer and reads the English Sarwa dashboard. The published package can [prepare an order](#prepare-an-order) or [practice with simulated money](#paper-trading). The development build adds [supervised trading](#supervised-trading). This project is independent of Sarwa.
 
 ## Quick start
 
@@ -190,7 +190,7 @@ For an agent, use `--demo` in place of `--balances` in the app instructions abov
 
 ## Prepare an order
 
-Your agent can draft a stock or ETF order. **OpenSarwa cannot place, change or cancel real orders.**
+Your agent can draft a stock or ETF order. **Drafts never send an order.** This is the only real-account order feature in the published 0.3.0-rc.4 package.
 
 <details>
 <summary><strong>Prepare an unsent order and review it in Sarwa Trade</strong></summary>
@@ -210,6 +210,40 @@ opensarwa review --trade
 ```
 
 Nothing is prefilled. Check the account, symbol, side, size, price and fees in Sarwa. You [enter and confirm the order in Sarwa Trade](https://help.sarwa.co/hc/en-us/articles/4706615831325-How-do-I-place-an-order). Check order status there before considering another submission. Close the window when finished.
+
+</details>
+
+## Supervised trading
+
+> **Development build only · Real money.** The source checkout uses the visible English Sarwa Trade website. It has passed simulated browser tests. The current signed-in web layout and live execution have yet to be verified. Use only where your agreement permits automated order entry. Never place a real order just to test setup.
+
+<details>
+<summary><strong>Preview, submit and check an order</strong></summary>
+
+Use the development checkout with dependencies installed. Sign in privately with `node src/cli.js login` and find the Trade account ID with `node src/cli.js accounts list`. OpenSarwa requires exactly one Trade account and a matching, reconciled Home inventory.
+
+Start with a **preview**. Replace the placeholders with your own values. This opens the ticket in a background browser and stops at the review screen.
+
+```sh
+node src/cli.js trade preview --account ACCOUNT_ID --symbol SYMBOL --side buy --type limit --qty SHARES --limit-price PRICE
+```
+
+For an intended order, replace `trade preview` with `trade submit` and add `--client-order-id UNIQUE_ID`. Use a new ID for each distinct instruction. Keep the ID for retries. Check the exact terms, estimate and fee in the private terminal. Press Return to stop. Typing the requested phrase authorizes OpenSarwa to send the order itself. Approval expires after 60 seconds.
+
+- Buy or sell a stock or ETF by share quantity. For a market order, use `--type market` and omit the limit price. Market buys also accept `--notional` in USD instead of `--qty`. Market prices can change.
+- A receipt reports the observed order status. A pending order can still fill. A replay returns the original receipt. Check the current status using Sarwa’s order ID, which differs from the local client order ID.
+- If you see `order_uncertain`, **stop and check Orders in Sarwa**. An order or cancellation may already have gone through. Never repeat it under a different ID or from a different machine.
+
+```sh
+node src/cli.js trade get --account ACCOUNT_ID --id SARWA_ORDER_ID
+node src/cli.js trade cancel --account ACCOUNT_ID --id SARWA_ORDER_ID
+```
+
+Cancellation requires its own confirmation. A pending cancellation can still fill. Verify the final status in [Sarwa Orders](https://help.sarwa.co/hc/en-us/articles/4410508346385-How-do-I-cancel-a-pending-order). Unknown views or missing fields stop the operation. OpenSarwa never falls back to a market order or automatically cancels and replaces an order.
+
+**Agents on macOS** can use `node src/cli.js config codex --trade` or the equivalent for Claude, Cursor or VS Code. This creates settings for the separate `mcp --trade` server. It requests local approval in a Mac dialog for every submission and cancellation. Swift command line tools are required. The default, balances, read and paper servers have no real order submission tools.
+
+**Node.js** callers can use `createTradingClient()` with `previewOrder`, `submitOrder`, `getOrder` and `cancelOrder`. Writes require a private interactive terminal. Inspect arguments with `node src/cli.js trade submit --schema`. The browser uses ordinary dashboard controls and has no broker API credentials. See [security and storage](SECURITY.md).
 
 </details>
 
@@ -344,7 +378,7 @@ npm test --offline
 npm pack --ignore-scripts --offline
 ```
 
-The last command creates `opensarwa-0.3.0-rc.4.tgz`. Move it to Downloads for the quick start. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-dev.0.tgz` locally. The quick start above installs the published version. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

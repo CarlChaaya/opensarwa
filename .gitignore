@@ -2,6 +2,7 @@ node_modules/
 dist/
 .opensarwa/
 .opensarwa-paper/
+.opensarwa-orders/
 .sarwa-live/
 .sarwa-live-paper/
 *.tgz

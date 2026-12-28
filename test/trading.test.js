@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import * as sdk from 'opensarwa';
+
+const order={symbol:'XYZ',side:'buy',qty:'2',type:'limit',limit_price:'10.00'};
+const flags = args => Object.entries(args).flatMap(([k,v])=>['--'+k.replaceAll('_','-'),v]);
+function fixture(t) {
+  const home=mkdtempSync(join(tmpdir(),'opensarwa-test-'));
+  t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const log=join(home,'events');
+  const env={HOME:home,PATH:process.env.PATH,PLAYWRIGHT_BROWSERS_PATH:process.env.PLAYWRIGHT_BROWSERS_PATH,
+    TEST_PAGE:'cards',TEST_TICKET:'yes',TEST_LOG:log};
+  const prefix=['--import','./test/offline.js','src/cli.js'];
+  async function run(args,approval='',changes={}) {
+    const child=spawn(process.execPath,[...prefix,...args],{env:{...env,...changes},timeout:30000});
+    let out='',err='';
+    child.stdout.on('data',chunk=>out+=chunk);
+    child.stderr.on('data',chunk=>{
+      err+=chunk;
+      if (chunk.includes('press Enter')) child.stdin.write('\n');
+      if (chunk.includes('Type YES')) child.stdin.write('YES\n');
+      if (chunk.includes('Type SUBMIT')) child.stdin.write(approval+'\n');
+      if (chunk.includes('Type CANCEL')) child.stdin.write(approval+'\n');
+    });
+    const [code]=await once(child,'close');
+    const result=JSON.parse(out);
+    assert.equal(code,result.status==='blocked'?1:0);
+    const visible = args.at(-1)==='--schema' ? out.replaceAll('https://json-schema.org/draft/2020-12/schema','') : out;
+    assert.doesNotMatch(visible+err,/PRIVATE|<script|https?:\/\//);
+    return {result,err};
+  }
+  async function setup() {
+    assert.equal((await run(['login'])).result.status,'configured');
+    return (await run(['accounts','list'])).result.data.accounts[0].id;
+  }
+  return {run,env,setup,prefix,home,events:()=>readFileSync(log,'utf8')};
+}
+
+test('trade CLI requires a verified account and a separate exact local approval, survives process restarts', async t=>{
+  const {run,setup,events,home}=fixture(t);
+  const account=await setup();
+  const args={...order,account},id='test-once';
+  const preview=await run(['trade','preview',...flags(args)]);
+  assert.equal(preview.result.data.submitted,false);
+  assert.equal(preview.result.data.fee.amount,'1.00');
+  const submit=['trade','submit',...flags({...args,client_order_id:id})];
+  const rejected=await run(submit,'YES');
+  assert.equal(rejected.result.error.reason,'trade_declined');
+  assert.match(rejected.err,/2 shares.*10.00/);
+  assert.match(rejected.err,/1.00 USD/);
+  assert.equal((await run([...submit,'--yes'])).result.reason,'invalid_command');
+  assert.equal((await run(submit,'SUBMIT XYZ',{TEST_TICKET:'wrong'})).result.error.reason,'order_unverified');
+  const stale=await run(submit,'SUBMIT XYZ',{TEST_TICKET:'stale'});
+  assert.equal(stale.result.error.reason,'order_changed');
+  const filled=await run(submit,'SUBMIT XYZ');
+  assert.equal(filled.result.status,'ok');
+  assert.equal(filled.result.data.order_id,'venue-123');
+  assert.equal(filled.result.data.status,'pending');
+  assert.equal(filled.result.data.submitted,true);
+  assert.equal(filled.result.data.replayed,false);
+  const prior=events();
+  const again=await run(submit,'SUBMIT XYZ');
+  assert.equal(again.result.data.replayed,true);
+  assert.equal(again.result.data.order_id,'venue-123');
+  assert.equal(events(),prior);
+  const conflict=await run(['trade','submit',...flags({...args,side:'sell',client_order_id:id})]);
+  assert.equal(conflict.result.error.reason,'order_conflict');
+  const dir=join(home,'.opensarwa-orders');
+  for (const file of readdirSync(dir)) assert.doesNotMatch(readFileSync(join(dir,file),'utf8'),/XYZ|10\.00|test-once|PRIVATE/);
+  await run(['disconnect']);
+  assert.equal((await run(submit)).result.error.reason,'permission_required');
+});
+
+test('a lost receipt cannot cause a retry, mismatched account IDs and unauthorised profiles fail closed', async t=>{
+  const {run,setup,events}=fixture(t);
+  const account=await setup();
+  const submit=args=>['trade','submit',...flags({...order,account,client_order_id:'lost',...args})];
+  assert.equal((await run(submit({account:'0000000000000000'}),'SUBMIT XYZ')).result.error.reason,'trade_account_required');
+  assert.equal((await run(submit({}),'SUBMIT XYZ',{TEST_PAGE:'overview'})).result.error.reason,'inventory_changed');
+  assert.doesNotMatch(events(),/\/trade/);
+  const lost=await run(submit({}),'SUBMIT XYZ',{TEST_TICKET:'lost'});
+  assert.equal(lost.result.error.reason,'order_uncertain');
+  assert.match(lost.result.error.message,/do not retry/i);
+  const prior=events();
+  assert.equal((await run(submit({}),'SUBMIT XYZ')).result.error.reason,'order_uncertain');
+  assert.equal(events(),prior);
+});
+
+test('order lookup reads the actual fill and cancellation does not imply the broker has cancelled', async t=>{
+  const {run,setup}=fixture(t);
+  const account=await setup();
+  const args=flags({account,id:'venue-123'});
+  const lookup=await run(['trade','get',...args]);
+  assert.equal(lookup.result.data.status,'partially_filled');
+  assert.equal(lookup.result.data.order_id,'venue-123');
+  assert.equal(lookup.result.data.filled_qty,'0.5');
+  assert.equal(lookup.result.data.average_fill_price.amount,'9.98');
+  const cancel=['trade','cancel',...args];
+  const declined=await run(cancel,'CANCEL venue-1234');
+  assert.equal(declined.result.error.reason,'trade_declined');
+  assert.match(declined.err,/XYZ/);
+  assert.match(declined.err,/0\.5/);
+  const accepted=await run(cancel,'CANCEL venue-123');
+  assert.equal(accepted.result.data.status,'cancel_pending');
+  assert.equal(accepted.result.data.replayed,false);
+  assert.equal((await run(cancel)).result.data.replayed,true);
+});
+
+test('the SDK and explicit trade MCP mode keep submission out of the default reader',async t=>{
+  const {env,prefix,setup,run}=fixture(t);
+  assert.equal(sdk.createClient().submitOrder,undefined);
+  assert.equal(typeof sdk.createTradingClient().submitOrder,'function');
+  const config=(await run(['config','claude','--trade'])).result;
+  assert.deepEqual(config.mcpServers['opensarwa-trade'].args.slice(-2),['mcp','--trade']);
+  const account=await setup();
+  for(const mode of [[],['--trade']]){
+    const client=new Client({name:'test',version:'1'});
+    const tr=new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp',...mode],env,stderr:'pipe'});
+    try {
+      await client.connect(tr);
+      const {tools}=await client.listTools();
+      const submit=tools.find(op=>op.name==='sarwa_submit_order');
+      if (!mode.length) { assert.equal(submit,undefined); continue; }
+      assert.equal(submit.annotations.readOnlyHint,false);
+      assert.equal(submit.annotations.openWorldHint,true);
+      assert.equal(submit.annotations.destructiveHint,true);
+      assert.equal(tools.find(op=>op.name==='sarwa_cancel_order').annotations.destructiveHint,true);
+      assert.equal(tools.find(op=>op.name==='sarwa_get_order').annotations.readOnlyHint,true);
+      const args={...order,account};
+      const preview=await client.callTool({name:'sarwa_preview_order',arguments:args});
+      assert.equal(preview.structuredContent.data.submitted,false);
+      const response=await client.callTool({name:'sarwa_submit_order',arguments:{...args,client_order_id:'agent-once'}});
+      assert.equal(response.isError,true);
+      assert.equal(response.structuredContent.error.reason,process.platform==='darwin'?'trade_declined':'terminal_required');
+    } finally {await client.close();}
+  }
+});
+
+test('scripted command input, approval flags and non-interactive SDK calls cannot grant permission',async t=>{
+  const {env}=fixture(t);
+  const args={...order,account:'abcd0123456789ff',client_order_id:'no-stdin'};
+  for(const cmd of [
+    ['src/cli.js','trade','submit',...flags(args)],
+    ['--input-type=module','-e','import {createTradingClient} from "opensarwa";console.log(JSON.stringify(await createTradingClient().submitOrder('+JSON.stringify(args)+')));']
+  ]) {
+    const proc=spawn(process.execPath,cmd,{env});
+    let out='';
+    proc.stdout.on('data',c=>out+=c);
+    proc.stdin.end('SUBMIT XYZ\n');
+    await once(proc,'close');
+    assert.equal(JSON.parse(out).error.reason,'trade_terminal_required');
+  }
+});
+
+test('source docs and help distinguish local supervised access from the published read client',async t=>{
+  const {run}=fixture(t);
+  const readme=readFileSync('README.md','utf8');
+  for (const op of ['preview','submit','get','cancel']) {
+    assert.ok(readme.includes('trade '+op));
+    const {result}=await run(['trade',op,'--schema']);
+    assert.ok(result.input.required.includes('account'));
+    assert.equal(result.input.additionalProperties,false);
+  }
+  assert.ok(readme.includes('order_uncertain'));
+  assert.ok(readme.includes('mcp --trade'));
+  assert.ok(readme.includes('createTradingClient'));
+  assert.ok(!readme.includes('OpenSarwa cannot place, change or cancel real orders.'));
+});
+
+test('MCP Trade can preview, submit once, look up a partial fill and request cancellation with native decisions',async t=>{
+  const {env,prefix,setup,events}=fixture(t);
+  const account=await setup();
+  const client=new Client({name:'test',version:'1'});
+  const tr=new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--trade'],
+    env:{...env,TEST_TICKET:'accepted'},stderr:'pipe'});
+  try {
+    await client.connect(tr);
+    const call=async (name,args)=>(await client.callTool({name:'sarwa_'+name,arguments:{account,...args}})).structuredContent;
+    assert.equal((await call('preview_order',order)).data.submitted,false);
+    const submit=()=>call('submit_order',{...order,client_order_id:'mcp-1'});
+    const result=await submit();
+    if (process.platform!=='darwin') {
+      assert.equal(result.error.reason,'terminal_required');
+      return;
+    }
+    assert.equal(result.status,'ok');
+    assert.equal(result.data.status,'pending');
+    const prior=events();
+    assert.equal((await submit()).data.replayed,true);
+    assert.equal(events(),prior);
+    const key={id:result.data.order_id};
+    assert.equal((await call('get_order',key)).data.filled_qty,'0.5');
+    assert.equal((await call('cancel_order',key)).data.status,'cancel_pending');
+  } finally {await client.close();}
+});

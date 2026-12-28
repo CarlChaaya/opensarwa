@@ -4,7 +4,7 @@
 
 OpenSarwa is an independent local connector. Access begins disconnected. An owner's approval cannot grant provider permission. Check the agreements applicable to your accounts, automated access, stored sessions, data use and intended host. Keep access disabled if permission is unclear.
 
-The browser has the full rights of the signed-in account. The connector restricts its automated behavior to visible reads. A website can still load resources, make background requests or follow a redirect before the connector rejects it. A dedicated profile and MCP read-only annotations cannot enforce provider-side restrictions.
+The browser has the full rights of the signed-in account. Standard commands and the default MCP server restrict dashboard automation to visible reads. The development build also includes a separate supervised trading mode. A website can still load resources, make background requests or follow a redirect before the connector rejects it. A dedicated profile and MCP read-only annotations cannot enforce provider-side restrictions.
 
 Use a private OS account on a computer you control. Enter sign-in details and verification codes only in the dedicated browser on Sarwa's site. Never paste credentials, session material or codes into an assistant. The interactive review browser has normal account rights. Sign-in, review and disconnect are local operator commands.
 
@@ -22,7 +22,15 @@ Between requests the browser leaves the dashboard and waits on a blank page. A s
 
 CLI output and MCP results can contain private financial data. Use an approved host, restrict the available tools and disable logging of results. The reader writes no balance history, traces, screenshots or page dumps. It never takes a custom URL or selector. Errors use fixed descriptions. The host and terminal can independently record what they receive.
 
-Order drafts are local calculations. They do not open a browser, access an account or submit orders. Command arguments may appear in shell history and agent conversations. Only a local operator can open `review --trade`. The window has full account rights. OpenSarwa does not enter or confirm any order.
+Order drafts are local calculations. They do not open a browser, access an account or submit orders. Command arguments may appear in shell history and agent conversations. Only a local operator can open `review --trade`. The window has full account rights.
+
+### Development trading mode
+
+`trade submit` and `trade cancel` can send real instructions using the saved browser session. Only use this mode if your agreement permits automated trading. The experimental connector follows visible Trade controls, requires one approved Trade account, checks the order fields and requires a fresh local decision before clicking the final button. Preview performs form entry through the review step. The website can change, and synthetic tests cannot establish the behavior of unverified controls.
+
+Use only a trusted device and client. The terminal confirmation protects against accidental submissions. It cannot defend against software controlling the computer, terminal or browser. The separate `mcp --trade` mode requires a native Mac confirmation for writes. A caller cannot supply approval in a tool argument. Never enable trading for untrusted agents.
+
+Private records under `~/.opensarwa-orders` contain an instruction fingerprint and any confirmed order ID and status. They survive disconnect to prevent duplicate submissions. Protect this directory like the browser profile. Reusing a client ID replays the original receipt or stops if the result is uncertain. This safeguard applies only to this local store. Sarwa does not receive the client ID. Changing the ID or deleting the records defeats local duplicate protection. Check outstanding orders in Sarwa before removing records. Disconnect removes the browser session and leaves orders at the broker unchanged.
 
 The paper broker uses synthetic data and the separate `~/.opensarwa-paper` directory. Persistent simulations record validated paper commands, including caller-supplied order IDs. Use synthetic IDs. Never put private identifiers, personal holdings or authentication information into a simulation. No simulation command can reach a trading provider.
 

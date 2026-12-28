@@ -3,7 +3,7 @@ import { input, money, operation } from './contracts.js';
 
 const quantity = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/).regex(/[1-9]/);
 const dollars = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).regex(/[1-9]/);
-const order = input({
+export const order = input({
   symbol:z.string().regex(/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/),
   side:z.enum(['buy','sell']), type:z.enum(['market','limit']),
   qty:quantity.optional(), notional:dollars.optional(), limit_price:dollars.optional()

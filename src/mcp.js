@@ -13,9 +13,9 @@ function response(result) {
   };
 }
 
-export async function serve(operations, {paper = false, demo = false, includeSnapshot = !paper && !demo} = {}) {
+export async function serve(operations, {paper = false, demo = false, trade = false, includeSnapshot = !paper && !demo && !trade} = {}) {
   const server = new McpServer({name:pkg.name, version:pkg.version});
-  const reader = paper || demo ? undefined : createReader();
+  const reader = paper || demo || trade ? undefined : createReader();
   const annotations = {readOnlyHint:true, destructiveHint:false, openWorldHint:true};
   if (includeSnapshot && !paper) server.registerTool('sarwa_snapshot', {
     description:'Read visible balances, positions and recent activity together. Prefer sarwa_list_accounts for balances alone. Check coverage and reconciliation.',
@@ -24,7 +24,8 @@ export async function serve(operations, {paper = false, demo = false, includeSna
   for (const op of operations) {
     server.registerTool(op.name, {
       description:op.description, inputSchema:op.params, outputSchema:op.output,
-      annotations:paper || demo || op.name === 'sarwa_prepare_order'
+      annotations:trade && op.write ? {readOnlyHint:false,destructiveHint:true,openWorldHint:true,idempotentHint:false}
+        : paper || demo || op.name === 'sarwa_prepare_order'
         ? {readOnlyHint:!op.write,destructiveHint:!!op.write,openWorldHint:false} : annotations
     }, async args => response(await op.call(args,reader)));
   }

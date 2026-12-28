@@ -177,7 +177,7 @@ async function openPage(page, address) {
   }
 }
 
-async function macApproval(stage, signal, products = []) {
+export async function macApproval(stage, signal, products = []) {
   const script = fileURLToPath(new URL('./confirm.swift', import.meta.url));
   const choice = await new Promise((resolve, reject) => {
     const dialog = spawn('/usr/bin/swift', [script, stage], { signal, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -335,6 +335,50 @@ export function snapshot() {
 
 export function readAccounts(scope, alias) {
   return withReader(({read}) => read(scope,alias));
+}
+
+// A trade has no cached reads or shared tab. Keep the profile lock from
+// before the duplicate check until any receipt has been recorded.
+export async function withTradeSession(account, task) {
+  if (!managed()) throw new Blocked('permission_required');
+  return exclusive(async () => {
+    const state = approval();
+    if (!state) throw new Blocked('permission_required');
+    return task(work => browser(state.slot,false,async page => {
+      const home = await boundedRead(() => readApproved(page,state,'accounts'));
+      const trades = home.accounts.filter(a => a.product === 'Trade');
+      if (!home.inventory.home_balance_reconciled || trades.length !== 1 ||
+          trades[0].alias !== account || trades[0].balance.currency !== 'USD') {
+        throw new Blocked('trade_account_required');
+      }
+      const address = 'https://www.sarwa.co/trade';
+      const safe = url => /^https:\/\/www\.sarwa\.co\/trade(?:[/?#]|$)/.test(url);
+      let blocked = false;
+      const reject = () => { blocked=true; void page.close().catch(()=>{}); };
+      page.on('framenavigated',frame => {
+        if (frame===page.mainFrame() && !safe(frame.url())) reject();
+      });
+      page.context().on('page',reject);
+      await page.context().route('**/*',route=>{
+        const request=route.request();
+        if (!request.isNavigationRequest()) return route.fallback();
+        let frame;
+        try { frame=request.frame(); } catch { return route.abort(); }
+        if (frame===page.mainFrame() && request.method()==='GET' && safe(request.url())) return route.fallback();
+        if (frame===page.mainFrame()) blocked=true;
+        return route.abort();
+      });
+      await openPage(page,address);
+      function validate() {
+        const current=approval();
+        if (!current || Object.keys(state).some(k=>current[k]!==state[k])) throw new Blocked('permission_required');
+        if (blocked || page.isClosed() || !safe(page.url())) throw new Blocked('order_changed');
+      }
+      validate();
+      if (page.url()!==address) throw new Blocked('unverified_address');
+      return work(page,validate);
+    }));
+  });
 }
 
 // Playwright timeouts cover individual calls. Bound the whole read too.

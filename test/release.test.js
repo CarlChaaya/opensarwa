@@ -14,7 +14,7 @@ test('offline package contains only distribution files and runs outside the sour
   ],options));
   const files = report.files.map(f => f.path);
   assert.equal(report.name,'opensarwa');
-  for (const name of ['README.md','LICENSE','SECURITY.md','src/index.js','src/cli.js','src/confirm.swift']) {
+  for (const name of ['README.md','LICENSE','SECURITY.md','src/index.js','src/cli.js','src/confirm.swift','src/execution.js','src/ticket.js']) {
     assert.ok(files.includes(name),name);
   }
   for (const file of files) {
@@ -27,11 +27,16 @@ test('offline package contains only distribution files and runs outside the sour
   const readme = readFileSync(join(root,'README.md'),'utf8');
   assert.ok(readme.includes('Give your AI agent access to Sarwa'));
   const quickStart = readme.split('## Connect your agent')[0];
-  const url = 'https://github.com/CarlChaaya/opensarwa/releases/download/v'+pkg.version+'/'+report.filename;
+  const published = pkg.version.includes('-dev.') ? '0.3.0-rc.4' : pkg.version;
+  const publishedFile = 'opensarwa-'+published+'.tgz';
+  const url = 'https://github.com/CarlChaaya/opensarwa/releases/download/v'+published+'/'+publishedFile;
+  assert.notEqual(pkg.version,'0.3.0-rc.4','Code that can place orders must have its own version.');
+  assert.ok(readme.includes(report.filename));
+  assert.ok(readme.includes('Development build only'));
   assert.equal(quickStart.split('\n').find(line => line.startsWith('npm install ')),
     'npm install --global --ignore-scripts '+url);
   assert.ok(readme.includes('npm install --ignore-scripts '+url));
-  assert.ok(quickStart.includes('npm install --global --ignore-scripts ~/Downloads/'+report.filename));
+  assert.ok(quickStart.includes('npm install --global --ignore-scripts ~/Downloads/'+publishedFile));
   assert.match(quickStart,/^opensarwa login$/m);
   assert.match(quickStart,/^opensarwa accounts list$/m);
   assert.doesNotMatch(quickStart,/browser install|--confirm-permission/);
@@ -45,6 +50,7 @@ test('offline package contains only distribution files and runs outside the sour
   assert.equal(invoke('--version').toString().trim(),report.version);
   assert.equal(JSON.parse(invoke('demo')).data.source,'demo');
   assert.equal(JSON.parse(invoke('paper','accounts','list')).data.source,'paper');
+  assert.equal(JSON.parse(invoke('trade','submit','--schema')).input.required.includes('client_order_id'),true);
   const result = execFileSync(process.execPath,['--input-type=module','-e',
     'import {demo,createClient} from "opensarwa"; const c=createClient(); await c.close(); console.log((await demo()).data.source)'],{...options,cwd:root});
   assert.equal(result.trim(),'demo');
