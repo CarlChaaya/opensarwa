@@ -170,6 +170,26 @@ test('Trade reconciliation distinguishes two money and percent pairs on the same
   }
 });
 
+test('Trade reconciliation checks the three labelled figures as a group even with a decorated caption',async()=>{
+  const section='<section><h4>Account balance<svg></svg></h4><div><button>1D</button><canvas></canvas></div>'+
+    '<div><span>Total return</span><div>$28.73 (2.35%)</div><span>Daily return</span><div>-$1.00 (-0.08%)</div>'+
+    '<span>Net deposits</span><div>$1,220.50</div></div></section>';
+  const panel=async header=>{
+    await page.setContent('<main>'+header+'<section aria-label="Your Holdings">'+heading+row+'</section></main>');
+    return readTrade(page,renderTimeout,false,usd('1249.23'),usd('28.73'));
+  };
+  const result=await panel(section);
+  assert.equal(result.tradeBalance?.amount,'1249.23');
+  assert.equal(result.components.total_return.amount,'28.73');
+  const grouped=section.replace('<svg></svg>','').replace('2.35%','1,020.00%');
+  assert.equal((await panel(grouped)).components?.total_return.amount,'28.73');
+  const native=section.replace('balance<svg></svg></h4>', 'balance:</h4><input readonly aria-label="Chart cursor">');
+  assert.equal((await panel(native)).components?.total_return.amount,'28.73');
+  for(const invalid of [section+section,section.replace('Daily return','Monthly return'),'<aside>'+section+'</aside>']) {
+    assert.equal((await panel(invalid)).tradeBalance,undefined);
+  }
+});
+
 test('Trade reconciliation reads an explicitly named account balance control and never takes daily return or deposits as equity',async()=>{
   async function readPanel(balance) {
     const stats='<div>Total return</div><span>11.84 %</span><span>Daily return</span><span>+$1.20</span>'+

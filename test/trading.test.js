@@ -23,7 +23,7 @@ test('trade compatibility reports timing and recognized controls without returni
   assert.equal(result.orders,'visible');
   assert.equal(result.order_view,'references');
   assert.deepEqual(Object.keys(result).sort(),[
-    'balance_source','elapsed_ms','holdings','navigation','order_view','orders','status'
+    'balance_check','balance_source','elapsed_ms','holdings','navigation','order_view','orders','status'
   ]);
   assert.equal(result.navigation,'reload');
   assert.ok(result.elapsed_ms.home>0 && result.elapsed_ms.trade>0);
@@ -61,6 +61,7 @@ test('Orders screen with unselected repeated tab labels and an explicit notice r
   assert.equal(check.balance_source,'trade');
   const independent=(await run(['doctor','--trade'],'',{TEST_TICKET:'yes',TEST_TIMING:'summary-return',TEST_INLINE_MCP:'1'})).result;
   assert.equal(independent.balance_source,'trade_components');
+  assert.equal(independent.balance_check,'deposit_basis_verified');
   assert.equal(independent.holdings,'matched');
   assert.doesNotMatch(JSON.stringify(check),/venue|51\.00/);
 });

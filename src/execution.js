@@ -242,6 +242,9 @@ export function checkTrade() {
     validate();
     const home=Math.round(ready-start);
     return {status:'checked',navigation,holdings:positionCheck({...view,balance:view.tradeBalance ?? balance}),
+      balance_check:view.components?'deposit_basis_verified':view.tradeBalance?'displayed':
+        view.netDeposits ? (earnings?'deposit_basis_differs':'home_earnings_unavailable') :
+          view.balanceCheck ?? 'no_independent_total',
       balance_source:view.components?'trade_components':view.tradeBalance?'trade':'home',orders,order_view,
       elapsed_ms:{home,document,render:home-document,trade:Math.round(trade-ready),orders:Math.round(performance.now()-trade)}};
   }));

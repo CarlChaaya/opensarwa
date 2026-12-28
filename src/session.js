@@ -190,11 +190,12 @@ function resource(route,readOnly=false) {
 
 // Restrict in-app navigation to named tabs and menus. Never submit forms,
 // use a site-provided href or guess at the next destination.
-async function openSection(page,history=false,homeAddress) {
+async function openSection(page,history=false,homeAddress,menuOnly=false) {
   const url=homeAddress ?? (history ? tradeURL+'/transactions' : tradeURL);
   const name=homeAddress ? 'Home' : history ? 'Transactions' : 'Trade';
   const nav=page.getByRole('button',{name,exact:true}).or(page.getByRole('tab',{name,exact:true}));
   async function load() {
+    if (menuOnly) return 'missing';
     await openPage(page,url,'commit');
     return 'reload';
   }
@@ -534,7 +535,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
   const home = new URL(state.address).pathname==='/home';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
-  let pending, rejected;
+  let pending, rejected, cashEntry;
   async function visit(address) {
     if (rejected) throw new Blocked(rejected);
     pending = address;
@@ -544,15 +545,38 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     await openPage(page, address, waitForContent ? 'commit' : 'domcontentloaded');
     if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
   }
-  async function section(history=false,homeAddress) {
+  async function section(history=false,homeAddress,menuOnly=false) {
     if (rejected) throw new Blocked(rejected);
+    const entry=cashEntry;
+    cashEntry=undefined;
+    if (entry!=null && (history || homeAddress) && page.url()===tradeURL+'/cash-breakdown') {
+      // Prefer an existing menu. Some Cash Breakdown layouts replace it.
+      // Only undo our own single same-document step, never an arbitrary Back.
+      if (await section(history,homeAddress,true)==='menu') return 'menu';
+      const returned=await page.evaluate(async ({index,url})=>{
+        const nav=window.navigation;
+        if (location.href!==url+'/cash-breakdown' || !nav?.canGoBack ||
+            nav.currentEntry?.index!==index+1) return 'unsupported';
+        const previous=nav.entries()[index];
+        if (!previous?.sameDocument || previous.url!==url) return 'unsupported';
+        try { await nav.back().finished; } catch { return 'rejected'; }
+        // A synchronous popstate handler may replace the restored entry.
+        await new Promise(resolve=>setTimeout(resolve,0));
+        return nav.currentEntry===previous && location.href===url ? 'restored' : 'rejected';
+      },{index:entry,url:tradeURL});
+      if (returned==='rejected' || (returned==='restored' && page.url()!==tradeURL) || rejected) {
+        throw new Blocked(rejected || 'unverified_address');
+      }
+    }
     pending=homeAddress ?? (history ? tradeURL+'/transactions' : tradeURL);
-    try { await openSection(page,history,homeAddress); }
+    let navigation;
+    try { navigation=await openSection(page,history,homeAddress,menuOnly); }
     finally { pending=undefined; }
     if (rejected) throw new Blocked(rejected);
+    return navigation;
   }
-  async function tradeView(account,overview) {
-    await section();
+  async function tradeView(account,overview,entered=false) {
+    if (!entered) await section();
     const holdings=await readTrade(page, remaining(), scope==='details' || scope==='cash',
       positions ? account.balance : undefined,overview.inventory.home_earnings_reconciled ? account.earnings : null);
     if (account.rechecked && (!holdings?.cash || !holdings.positions?.length)) return;
@@ -570,8 +594,13 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       for (const key of ['available_to_withdraw','equities_buying_power','crypto_buying_power','held_for_orders']) {
         account[key]=null;
       }
+      const entry=await page.evaluate(()=>window.navigation?.currentEntry?.index);
       pending=tradeURL+'/cash-breakdown';
-      try { Object.assign(account,await openCashBreakdown(page,account.cash)); }
+      try {
+        const breakdown=await openCashBreakdown(page,account.cash);
+        if (breakdown.cash && entry>=0) cashEntry=entry;
+        Object.assign(account,breakdown);
+      }
       finally { pending=undefined; }
     }
   }
@@ -616,25 +645,31 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     if (scope === 'details') result.tradeCount=tradeCount;
     if (!result.inventory.home_balance_reconciled) return result;
     const investments = result.accounts.filter(a => a.product === 'Invest');
+    const trade = tradeCount===1 && result.accounts.find(a => a.product==='Trade');
+    // Invest details can unmount the Trade menu. Use it while on Home,
+    // but keep the original order when the site has no safe shortcut.
+    const tradeFirst=trade && investments.length && (portfolio || scope==='positions' || scope==='cash') &&
+      await section(false,undefined,true)==='menu';
+    if (tradeFirst) await readTradeAccount(true);
     for (const [i, account] of investments.entries()) {
-      if (i) {
-        await visit(state.address);
-        const again = await readDashboard(page, state.address, state.key, undefined, 'accounts');
-        if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
+      if (i || tradeFirst) {
+        if (i) await visit(state.address);
+        else await section(false,state.address);
+        const again = await readDashboard(page,dashboardURL(page.url()),state.key,undefined,'accounts');
+        if (!again.inventory.home_balance_reconciled || inventory(again)!==state.inventory) throw new Blocked('inventory_changed');
       }
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
       await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope, view => inventory(view) === state.inventory, progress);
       if (scope !== 'snapshot') account.source = 'invest';
     }
-    const trades = result.accounts.filter(a => a.product === 'Trade');
-    if (tradeCount === 1 && trades.length === 1) {
-      const [account] = trades;
-      if (scope !== 'snapshot') account.source = 'trade';
+    if (trade && !tradeFirst) await readTradeAccount(false);
+    async function readTradeAccount(entered) {
+      if (scope !== 'snapshot') trade.source = 'trade';
       if (scope !== 'activity') {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
-        await tradeView(account,result);
+        await tradeView(trade,result,entered);
       }
       if (history) {
         checkpoint?.(result,'activity');
@@ -642,8 +677,8 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         progress?.('Checking Trade activity.');
         await section(true);
         const report = await readActivity(page, remaining(), true);
-        if (report?.rows?.length) account.activity = report.rows;
-        if (scope !== 'snapshot') account.activityReport = report;
+        if (report?.rows?.length) trade.activity = report.rows;
+        if (scope !== 'snapshot') trade.activityReport = report;
       }
     }
     // Do not substitute a Home value for a contradictory same-screen total.

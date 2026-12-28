@@ -100,8 +100,8 @@ function holdings({expected, cashOnly,control,includeBalance}) {
     if ((!direct && !reverse) || (direct && reverse && a !== b)) return unknown;
     positions.push({ symbol, quantity, market_value: usd(direct ? b : a), current_price: usd(direct ? a : b) });
   }
-  // Read a current total only from an unambiguous label/value pair above
-  // this holdings panel. Do not inspect charts or use a computed total.
+  // Keep an explicit Trade total distinct from a pair of labelled inputs
+  // that can be checked against the Home deposit basis outside the page.
   const result={cash,positions};
   if (includeBalance) {
     const skip='button,[role=button],a,svg,form,table,[role=tooltip],aside,nav,figure,[role=img]';
@@ -114,15 +114,58 @@ function holdings({expected, cashOnly,control,includeBalance}) {
     if (!scoped.length && (!main || !main.contains(cashRows[0]?.button ?? null) ||
         !rows.every(row=>main.contains(row.button)))) return result;
     const labels=[...document.querySelectorAll('div,span,p,h1,h2,h3,h4,h5,h6,[role=heading],dt')].filter(el=>
-      !el.children.length && visible(el) && !el.closest(skip) && el.closest('main,[role=main]')===main &&
+      (!el.children.length || el.matches('h1,h2,h3,h4,h5,h6,[role=heading]')) &&
+      visible(el) && !el.closest(skip) && el.closest('main,[role=main]')===main &&
       !el.contains(anchor) && (el.compareDocumentPosition(anchor)&Node.DOCUMENT_POSITION_FOLLOWING) &&
       /^(?:(?:total )?(?:account|portfolio) value|account balance|total equity|sarwa trade balance):?$/i.test(el.innerText.trim()));
-    if (labels.length===1) {
+    const unique=labels.filter(el=>!labels.some(parent=>parent!==el && parent.contains(el)));
+    if (unique.length===1) {
       // A balance card can show time-range selectors between the title and
       // the current value. Accept the card only when no other statistic,
       // currency or historical label could describe the number.
-      const title=labels[0];
-      if (/^account balance$/i.test(title.innerText.trim())) {
+      const [title]=unique;
+      result.balanceCheck='label_only';
+      if (/^account balance:?$/i.test(title.innerText.trim())) {
+        // Check the three labelled figures together before considering the
+        // chart's display. Its read-only cursor may point at an older date.
+        for (let panel=title.parentElement,depth=0;panel && depth<7 && panel!==document.body &&
+            !panel.contains(anchor);depth++,panel=panel.parentElement) {
+          if (!/net deposits/i.test(panel.innerText) || !/total return/i.test(panel.innerText)) continue;
+          result.balanceCheck='unverified_summary';
+          const nodes=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
+          const parts=[];
+          while (nodes.nextNode()) {
+            const node=nodes.currentNode,owner=node.parentElement;
+            if (!node.data.trim() || !visible(owner) || title.contains(node) ||
+                owner.closest('button,[role=button],[role=tab],a,form,script,style,svg,canvas,[role=tooltip],input,textarea,select,[contenteditable]')) continue;
+            parts.push(node.data.trim());
+          }
+          const content=parts.join(' ').replaceAll('−','-').replace(/\s+/g,' ');
+          const summary=/^Total return:? (.{1,80}) Daily return:? (.{1,80}) Net deposits:? (.{1,40})$/i.exec(content);
+          if (summary) {
+            result.balanceCheck='unverified_return';
+            const dollar=s=>{
+              const m=/^([+-]?)\s*\$\s*([+-]?)\s*([\d,.]+)(?: USD)?$/.exec(s);
+              if (!m || m[1] && m[2] || !decimal(m[3])) return null;
+              return usd((m[1]+m[2]==='-'?'-':'')+decimal(m[3]));
+            };
+            const pair=s=>{
+              const match=/^([^()]+?)\s*\(\s*([^()]+?)\s*\)$/.exec(s);
+              if (!match) return null;
+              const parts=match.slice(1).map(piece=>piece.trim());
+              const pct=parts.findIndex(part=>decimal(/^[+-]?\s*([\d,.]+)\s*%$/.exec(part)?.[1]));
+              if (pct===-1) return null;
+              const value=dollar(parts[1-pct]);
+              if (!value || (/[1-9]/.test(parts[pct]) && parts[pct].startsWith('-')!==value.amount.startsWith('-'))) return null;
+              return value;
+            };
+            const total=pair(summary[1]);
+            if (!total || !(pair(summary[2]) || dollar(summary[2])) || !dollar(summary[3])) return result;
+            result.earnings=total;
+            result.netDeposits=dollar(summary[3]);
+          }
+          break;
+        }
         const named=[...document.querySelectorAll('[role=img][aria-label],[role=status][aria-label],output[aria-label]')]
           .filter(el=>visible(el) && !el.closest('a,button,form,[role=tooltip],figure,aside') &&
             el.closest('main,[role=main]')===main && (el.compareDocumentPosition(anchor)&Node.DOCUMENT_POSITION_FOLLOWING) &&
@@ -135,8 +178,8 @@ function holdings({expected, cashOnly,control,includeBalance}) {
         let card=title.parentElement;
         for (let depth=0;depth<6 && card && card!==main && card!==document.body && !card.contains(anchor);
             depth++,card=card.parentElement) {
-          // The current Trade header displays the balance as a read-only
-          // currency field. Never inspect editable fields or a form.
+          // Only a noneditable display directly beside the heading can
+          // supply a total. Never inspect editable fields or a form.
           const displays=depth<2 ? [...card.querySelectorAll('input[readonly]')].filter(visible) : [];
           if (displays.length) {
             if (displays.length!==1 || card.querySelector('canvas:hover,[role=tooltip]')) return result;
@@ -151,8 +194,7 @@ function holdings({expected, cashOnly,control,includeBalance}) {
           const buttons=[...card.querySelectorAll('button,[role=button],[role=tab]')].filter(visible);
           const range=buttons.some(el=>/^(?:1D|1W|1M|3M|6M|1Y|YTD|ALL)$/i.test(el.innerText.trim()));
           if (!card.innerText.includes('$') || (!range && !card.innerText.includes('%'))) continue;
-          if (buttons.some(el=>/deposits|withdrawals|earnings|buying power/i.test(el.innerText)) ||
-              [...card.querySelectorAll('[role=tooltip]')].some(visible)) return result;
+          if ([...card.querySelectorAll('[role=tooltip]')].some(visible)) return result;
           const text=document.createTreeWalker(card,NodeFilter.SHOW_TEXT);
           const values=[];
           while (text.nextNode()) {
@@ -163,29 +205,8 @@ function holdings({expected, cashOnly,control,includeBalance}) {
           // The return is signed and accompanied by a percentage. The
           // balance has no sign. Keep dates and unknown statistics out.
           const content=values.join(' ').replaceAll('−','-').replace(/\s+/g,' ');
-          const summary=/^Total return (.{1,80}) Daily return (.{1,80}) Net deposits (.{1,40})$/i.exec(content);
-          if (summary) {
-            const dollar=s=>{
-              const m=/^([+-]?)\s*\$\s*([+-]?)\s*([\d,.]+)(?: USD)?$/.exec(s);
-              if (!m || m[1] && m[2] || !decimal(m[3])) return null;
-              return usd((m[1]+m[2]==='-'?'-':'')+decimal(m[3]));
-            };
-            const pair=s=>{
-              const match=/^([^()]+?)\s*\(\s*([^()]+?)\s*\)$/.exec(s);
-              if (!match) return null;
-              const parts=match.slice(1).map(piece=>piece.trim());
-              const pct=parts.findIndex(part=>/^[+-]?\s*\d+(?:\.\d+)?\s*%$/.test(part));
-              if (pct===-1) return null;
-              const value=dollar(parts[1-pct]);
-              if (!value || (/[1-9]/.test(parts[pct]) && parts[pct].startsWith('-')!==value.amount.startsWith('-'))) return null;
-              return value;
-            };
-            const total=pair(summary[1]);
-            if (!total || !(pair(summary[2]) || dollar(summary[2])) || !dollar(summary[3])) return result;
-            result.earnings=total;
-            result.netDeposits=dollar(summary[3]);
-            return result;
-          }
+          result.balanceCheck='unverified_summary';
+          if (buttons.some(el=>/deposits|withdrawals|earnings|buying power/i.test(el.innerText))) return result;
           const metrics=/^Total return [+-]?\s*[\d,.]+\s*% (?:Total )?earnings ([+-]?)\s*\$\s*([\d,.]+) Net deposits \$\s*([\d,.]+)$/i.exec(content);
           if (metrics && decimal(metrics[2]) && decimal(metrics[3])) {
             result.earnings=usd((metrics[1]==='-'?'-':'')+decimal(metrics[2]));
@@ -200,7 +221,7 @@ function holdings({expected, cashOnly,control,includeBalance}) {
       }
       // Only cross an otherwise empty wrapper around the label. Never scan
       // past another field, or select a number because it fits the holdings.
-      let label=labels[0];
+      let label=title;
       for (let i=0;i<2 && !label.nextElementSibling;i++) {
         const wrapper=label.parentElement;
         if (wrapper===main || wrapper===document.body || wrapper.children.length!==1 ||
@@ -255,7 +276,7 @@ export async function readTrade(page, timeout = 12_000, cashOnly = false, balanc
   try {
     const args={expected:address,cashOnly,includeBalance:!!balance};
     const matches=view=>{
-      if (view.netDeposits && view.earnings) {
+      if (!view.tradeBalance && view.netDeposits && view.earnings) {
         const equity=tradeEquity(balance,earnings,view.netDeposits,view.earnings);
         if (equity) {
           view.tradeBalance=equity;

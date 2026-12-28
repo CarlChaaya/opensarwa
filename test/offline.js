@@ -382,6 +382,26 @@ async function fixture(context,options) {
         views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
       }
+      if (process.env.TEST_TRADE_NAV==='mixed') {
+        // Invest panels unmount the navigation. Only Home can enter Trade
+        // without reloading this synthetic app.
+        const menu='<nav><button id="go-home">Home</button><button id="go-history">Transactions</button></nav>';
+        const cashReturn=process.env.TEST_CASH_RETURN;
+        const openCash=cashReturn ?
+          (cashReturn==='intervening'?'history.pushState(null,"","/trade/other");':'')+
+          'history.pushState(null,"","/trade/cash-breakdown");document.body.innerHTML='+JSON.stringify(views['/trade/cash-breakdown'])+';' :
+          'showTrade("/trade/cash-breakdown",'+JSON.stringify(views['/trade/cash-breakdown'])+');';
+        views['/home']+='<nav><button id="go-trade">Trade</button></nav><script>'+
+          'const homeMarkup=document.body.innerHTML;'+
+          'function showTrade(path,content){if(path)history.pushState(null,"",path);document.body.innerHTML=content+'+JSON.stringify(menu)+';'+
+          'document.getElementById("go-home").onclick=()=>{history.pushState(null,"","/home");document.body.innerHTML='+
+          (process.env.TEST_CHANGED_MENU?'homeMarkup.replace("Sarwa Trade","Sarwa Save")':'homeMarkup')+'};'+
+          'document.getElementById("go-history").onclick=()=>showTrade("/trade/transactions",'+JSON.stringify(views['/trade/transactions'])+');}'+
+          'addEventListener("popstate",()=>{'+(cashReturn==='redirect'?'history.replaceState(null,"","/trade/other");':'')+
+          'if(location.pathname==="/trade")showTrade(null,'+JSON.stringify(views['/trade'])+');});'+
+          'document.getElementById("go-trade").onclick=()=>{showTrade("/trade",'+JSON.stringify(views['/trade'])+');'+
+          'document.querySelector("section button").onclick=()=>{'+openCash+'}}</script>';
+      }
       if (['nested','grouped','hidden-peer'].includes(process.env.TEST_TRADE_NAV)) {
         const peer=process.env.TEST_TRADE_NAV==='hidden-peer' ? ' hidden' : '';
         const menu=process.env.TEST_TRADE_NAV==='nested' ? '<div role="tablist"><button role="tab" id="history">Transactions</button></div>' :

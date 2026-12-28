@@ -1046,6 +1046,44 @@ test('a portfolio refresh cannot mix a new cash amount with an older limit or Ho
   }finally{await command(['disconnect']);}
 });
 
+test('mixed accounts visit Trade before Invest in one app and recheck Home before reading another account',async()=>{
+  const fixture={TEST_PAGE:'combined',TEST_TRADE_NAV:'mixed'};
+  await command(['login'],fixture);
+  try {
+    for (const args of [['portfolio'],['positions','list'],['cash'],['portfolio','--activity-limit','1']]) {
+      const log=join(home,'mixed-'+args.join('-'));
+      const {data}=await command(args,{...fixture,TEST_LOG:log});
+      assert.deepEqual(data.accounts.map(a=>a.cash.amount),['25.00','1.00']);
+      if (args[0]!=='positions') assert.equal(data.accounts[1].equities_buying_power.amount,'0.75');
+      if (args[0]!=='cash') assert.ok(data.accounts.every(a=>a.positions_reconciled));
+      if (args.includes('--activity-limit')) assert.ok(data.accounts.every(a=>a.activity?.length===1));
+      assert.deepEqual(readFileSync(log,'utf8').split('\n').filter(v=>v.startsWith('/')),['/home']);
+    }
+    const changed=await command(['portfolio'],{...fixture,TEST_CHANGED_MENU:'1'});
+    assert.equal(changed.error.reason,'inventory_changed');
+    assert.equal(changed.data,null);
+  } finally {await command(['disconnect']);}
+});
+
+test('Cash Breakdown returns only to the preceding Trade document before using its Home or Transactions menu',async()=>{
+  const fixture={TEST_PAGE:'combined',TEST_TRADE_NAV:'mixed'};
+  await command(['login'],fixture);
+  try {
+    for (const [name,args] of [['activity',['portfolio','--activity-limit','1']],['home',['cash']],['intervening',['cash']]]) {
+      const log=join(home,'cash-back-'+name);
+      const {data}=await command(args,{...fixture,TEST_CASH_RETURN:name,TEST_LOG:log});
+      assert.equal(data.visible_cash_total.amount,'26.00');
+      assert.equal(data.accounts[1].equities_buying_power.amount,'0.75');
+      if (name==='activity') assert.ok(data.accounts.every(a=>a.activity?.length===1));
+      assert.deepEqual(readFileSync(log,'utf8').split('\n').filter(s=>s.startsWith('/')),
+        name==='intervening'?['/home','/home']:['/home']);
+    }
+    const changed=await command(['cash'],{...fixture,TEST_CASH_RETURN:'redirect'});
+    assert.equal(changed.error.reason,'unverified_address');
+    assert.equal(changed.data,null);
+  } finally {await command(['disconnect']);}
+});
+
 test('Home navigation rechecks Trade in the existing application with the same verified inventory',async()=>{
   const log=join(home,'menu-refresh');
   const fixture={TEST_PAGE:'cards',TEST_TRADE_NAV:'return',TEST_LOG:log};
