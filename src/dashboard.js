@@ -44,7 +44,8 @@ function inventory({address, settling, scope, target}) {
     // its session. Read no account fields until all auth controls are gone.
     return settling && location.pathname === '/home' ? false : { error: 'auth' };
   }
-  if (all(document, '[aria-busy=true],[role=progressbar],dialog[open],[role=dialog]').length) return false;
+  if (all(document, '[aria-busy=true],[role=progressbar]').length) return settling ? false : {error:'loading'};
+  if (all(document, 'dialog[open],[role=dialog]').length) return false;
   const language = document.documentElement.lang;
   if (language && !/^en(?:-|$)/i.test(language)) return {error:'language'};
   // Home has named portfolio buttons and a separate overall balance. Collect
@@ -198,7 +199,7 @@ export async function investButton(page, alias, key, accepts) {
   }
 }
 
-export async function readDashboard(page, address, key, timeout = 12_000, scope = 'snapshot', target) {
+export async function readDashboard(page, address, key, timeout = 30_000, scope = 'snapshot', target) {
   if (page.url() === loginURL) throw new Blocked('sign_in_required');
   if (page.url() !== dashboardURL(address)) throw new Blocked('unverified_address');
   let result;
@@ -209,8 +210,10 @@ export async function readDashboard(page, address, key, timeout = 12_000, scope 
   } catch (error) {
     if (page.url() === loginURL) throw new Blocked('sign_in_required');
     if (page.url() !== address) throw new Blocked('unverified_address');
-    if (error.name === 'TimeoutError' && (await page.evaluate(inventory, {address,scope,target})).error === 'auth') {
-      throw new Blocked('sign_in_required');
+    if (error.name === 'TimeoutError') {
+      const last = await page.evaluate(inventory, {address,scope,target});
+      if (last?.error === 'auth') throw new Blocked('sign_in_required');
+      if (last?.error === 'loading') throw new Blocked('timeout');
     }
     throw new Blocked('unverified_layout');
   }

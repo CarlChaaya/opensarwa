@@ -45,10 +45,24 @@ export function table(data) {
   }
   const lines = [];
   if (data.accounts?.some(a=>'equities_buying_power' in a)) {
-    return grid([['Account','Cash','Equity buying power','Withdrawable','Held for orders','Crypto buying power'],
-      ...data.accounts.map(a=>[label(a.type),display(a.cash),display(a.equities_buying_power),
-        display(a.available_to_withdraw),display(a.held_for_orders),display(a.crypto_buying_power)])])+
-      '\nBuying power and withdrawable cash overlap. Invest cash stays within its managed portfolio.';
+    const rows=data.accounts.map(a=>[label(a.type),display(a.cash)]);
+    if (data.visible_cash_total && rows.length>1) rows.push(['Visible cash',display(data.visible_cash_total)]);
+    lines.push(grid([['Account','Cash'],...rows]));
+    for (const a of data.accounts) {
+      if (a.type!=='trade') {
+        if (a.available_to_withdraw) lines.push(label(a.type)+' · Withdrawable  '+display(a.available_to_withdraw));
+        continue;
+      }
+      lines.push('', 'Trade',grid([
+        ['Equity buying power',display(a.equities_buying_power)],
+        ['Withdrawable',display(a.available_to_withdraw)],
+        ['Held for orders',display(a.held_for_orders)],
+        ['Crypto buying power',display(a.crypto_buying_power)]
+      ]),'Buying power and withdrawable cash overlap.');
+    }
+    if (data.accounts.some(a=>a.type==='invest')) lines.push('Invest cash stays within its managed portfolio.');
+    lines.push('Retrieved '+data.retrieved_at);
+    return lines.join('\n');
   }
   if (data.account) {
     lines.push(details(data.account));

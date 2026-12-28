@@ -2,7 +2,7 @@ import { Blocked } from './values.js';
 
 // Runs only in the top-level Trade page. Keep page text and the review
 // fingerprint in the browser. Return only normalized order fields to Node.
-function inspect({step,order,original}) {
+function inspect({step,order,original,diagnose=false}) {
   const invalid = {error:true};
   const visible = el => el && !el.closest('[hidden],[aria-hidden=true],[inert]') &&
     el.checkVisibility({visibilityProperty:true,opacityProperty:true}) && el.getClientRects().length > 0;
@@ -17,7 +17,7 @@ function inspect({step,order,original}) {
   const dialogs = find(document,'[role=dialog],dialog[open]');
   const roots = dialogs.length ? dialogs : find(document,'main,[role=main]');
   if (roots.length > 1) return invalid;
-  const root = roots[0] ?? document.body;
+  const root = ['search','instrument'].includes(step) ? document.body : roots[0] ?? document.body;
   if (!root) return false;
   const headings = find(root,title).map(text);
   const buttons = find(root,'button,[role=button]');
@@ -49,7 +49,7 @@ function inspect({step,order,original}) {
     if (step==='search') return field(/^search(?:\s.*)?$/i);
     if (step==='instrument') {
       const rows = find(root,'button,[role=button],[role=option],a[href]').filter(el=>{
-        const name = text(el);
+        const name = text(el) || el.getAttribute('aria-label') || '';
         return (name===symbol || name.startsWith(symbol+' ')) &&
           /\b(stock|equity|etf)\b/i.test(name) && !/\b(option|crypto|leveraged)\b/i.test(name);
       });
@@ -72,9 +72,18 @@ function inspect({step,order,original}) {
       if (step==='side') return {inline:true};
       if (step==='dollars') return fields[0];
       if (step!=='estimate' || fields[0].value!==notional) return invalid;
-      const buy=buttons.filter(el=>text(el)==='Buy '+symbol);
-      if (buy.length!==1 || buy[0].matches(':disabled,[aria-disabled=true]')) return false;
-      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      const missing=field=>diagnose ? {missing:field} : false;
+      const buy=buttons.filter(el=>{
+        const label=text(el),accessible=el.ariaLabel?.trim();
+        return (label || accessible)===ticket && (!accessible || accessible===ticket);
+      });
+      if (buy.length!==1 || buy[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
+      // Keep quote labels inside the ticket. Portfolio information elsewhere
+      // on the asset page can also contain the word "Fee".
+      let panel=fields[0].parentElement;
+      while (panel && !(panel.contains(modeButton) && panel.contains(buy[0]))) panel=panel.parentElement;
+      if (!panel || !root.contains(panel)) return invalid;
+      const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
       const tokens=[];
       while (walker.nextNode()) {
         const el=walker.currentNode.parentElement;
@@ -82,10 +91,12 @@ function inspect({step,order,original}) {
         const value=walker.currentNode.data.trim().replace(/\s+/g,' ');
         if (value) tokens.push(value);
       }
+      const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
       function amount(label,usd=true) {
-        const i=tokens.indexOf(label);
-        if (i<0 || i!==tokens.lastIndexOf(label)) return null;
-        const s=tokens[i+1]==='$' ? '$'+tokens[i+2] : tokens[i+1];
+        const key=' '+label.toLowerCase()+' ';
+        const i=labels.indexOf(key);
+        if (i<0 || i!==labels.lastIndexOf(key)) return null;
+        const s=labels.slice(i+key.length).split(' ',1)[0];
         const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,10})?)$/).exec(s);
         if (!m) return null;
         const n=m[1].replaceAll(',','');
@@ -93,7 +104,10 @@ function inspect({step,order,original}) {
       }
       const price=amount(symbol+' price'),estimated_shares=amount('Estimated number of shares',false);
       const fee=amount('Fee'),buying_power=amount('Buying Power');
-      if (!price || !estimated_shares || !/[1-9]/.test(estimated_shares) || !fee || !buying_power) return false;
+      if (!price || !/[1-9]/.test(price.amount)) return missing('price');
+      if (!estimated_shares || !/[1-9]/.test(estimated_shares)) return missing('shares');
+      if (!fee) return missing('fee');
+      if (!buying_power) return missing('buying_power');
       return {review:{price,estimated_shares,fee,buying_power,estimated_value:{amount:notional,currency:'USD'}}};
     }
     if (step==='side') {
@@ -210,7 +224,11 @@ function inspect({step,order,original}) {
 }
 
 export async function reviewTicket(page, order, previewOnly=false) {
-  const wait = step => page.waitForFunction(inspect,{step,order},{polling:100,timeout:6000});
+  let stage;
+  const wait = step => {
+    stage=step;
+    return page.waitForFunction(inspect,{step,order},{polling:150,timeout:step==='search' ? 25000 : 10000});
+  };
   async function act(step, fill) {
     const handle=await wait(step);
     try {
@@ -218,6 +236,18 @@ export async function reviewTicket(page, order, previewOnly=false) {
       if (!el && step==='side' && previewOnly && await handle.evaluate(item=>item.inline===true)) return 'inline';
       if (!el) throw new Blocked('order_unverified');
       if (fill) {
+        if (step==='search') {
+          // Focus may replace the idle search field with a new input.
+          await el.focus({timeout:3000});
+          const active=await wait('search');
+          try {
+            const input=active.asElement();
+            if (!input) throw new Blocked('order_unverified');
+            await input.fill(fill,{timeout:3000});
+            if (await input.inputValue()!==fill) throw new Blocked('order_unverified');
+            return;
+          } finally {await active.dispose();}
+        }
         await el.fill(fill,{timeout:3000});
         if (await el.inputValue()!==fill) throw new Blocked('order_unverified');
       } else await el.click({timeout:3000});
@@ -233,9 +263,11 @@ export async function reviewTicket(page, order, previewOnly=false) {
       if (await act('side')==='inline') {
         await act('dollars',order.notional);
         const estimate=await wait('estimate');
-        const review=await estimate.evaluate(item=>item.review);
-        if (!review) throw new Blocked('order_unverified');
-        return {review};
+        try {
+          const review=await estimate.evaluate(item=>item.review);
+          if (!review) throw new Blocked('order_unverified');
+          return {review};
+        } finally {await estimate.dispose();}
       }
       await act('mode');
       await act('size',order.qty ?? order.notional);
@@ -258,5 +290,16 @@ export async function reviewTicket(page, order, previewOnly=false) {
       if (!receipt.order_id) throw new Blocked('order_uncertain');
       return receipt;
     }};
-  } catch { throw new Blocked('order_unverified'); }
+  } catch (error) {
+    if (previewOnly && stage==='estimate' && error.name==='TimeoutError') {
+      // One read of the same ticket. Never retry a user action or return page text.
+      const result=await page.evaluate(inspect,{step:'estimate',order,diagnose:true}).catch(()=>null);
+      const reasons={ticket:'trade_ticket_unavailable',price:'trade_price_unverified',shares:'trade_shares_unverified',
+        fee:'trade_fee_unverified',buying_power:'trade_buying_power_unverified'};
+      if (Object.hasOwn(reasons,result?.missing)) throw new Blocked(reasons[result.missing]);
+    }
+    const errors={search:'trade_search_unavailable',instrument:'trade_asset_unverified',
+      side:'trade_ticket_unavailable',dollars:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
+    throw new Blocked(previewOnly && errors[stage] || 'order_unverified');
+  }
 }

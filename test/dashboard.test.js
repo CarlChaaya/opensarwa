@@ -204,3 +204,23 @@ test('Home waits for a settled session without reading a sign-in form', async ()
   await page.setContent('<h1>Sign in</h1><input type="password">');
   await assert.rejects(readDashboard(page,home,key,300), {message:'sign_in_required'});
 });
+
+test('a slow Home restoration can finish without a new login or navigation', async () => {
+  const home = new URL('/home?initial=false',loginURL).href;
+  await page.goto(home);
+  const before=visits.length;
+  const body='<div><span>Overall balance</span><span>$10.00 Earnings $1.00 Returns</span></div>'+
+    '<button>Sarwa Trade Account Balance Earnings $10.00 10% $1.00</button>';
+  await page.setContent('<div role="progressbar"></div><script>setTimeout(()=>document.body.innerHTML='+
+    JSON.stringify(body)+',900)</script>');
+  // Compress the normal browser budget twentyfold while retaining real DOM polling.
+  const slow={
+    url:()=>page.url(),
+    evaluate:(...args)=>page.evaluate(...args),
+    waitForFunction:(fn,args,opts)=>page.waitForFunction(fn,args,{...opts,timeout:opts.timeout/20})
+  };
+  assert.equal((await readDashboard(slow,home,key)).accounts[0].product,'Trade');
+  assert.equal(visits.length,before);
+  await page.setContent('<main><div role="progressbar"></div></main>');
+  await assert.rejects(readDashboard(page,home,key,400),{message:'timeout'});
+});

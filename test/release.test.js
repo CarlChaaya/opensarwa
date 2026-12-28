@@ -36,6 +36,10 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(readme.includes('opensarwa cash'));
   assert.ok(readme.includes('trade preview SYMBOL --side buy --notional'));
   assert.ok(readme.includes('sarwa_get_cash'));
+  const trading=readme.split('## Supervised trading')[1].split('## Paper trading')[0];
+  assert.doesNotMatch(trading,/node src\/cli\.js|development checkout/);
+  assert.ok(trading.includes('opensarwa trade get'));
+  assert.ok(trading.includes('opensarwa config codex --trade'));
   assert.equal(quickStart.split('\n').find(line => line.startsWith('npm install ')),
     'npm install --global --ignore-scripts '+url);
   assert.ok(readme.includes('npm install --ignore-scripts '+url));

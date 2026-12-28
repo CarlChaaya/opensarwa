@@ -75,6 +75,28 @@ function cents(value) {
   return BigInt(whole + part.padEnd(2, '0'));
 }
 
+function scaledAmounts(values) {
+  const digits = values.map(v => Math.max(2,v.amount.split('.')[1]?.length ?? 0));
+  const places = Math.max(...digits);
+  const units = values.map(v => {
+    const [whole,part = ''] = v.amount.split('.');
+    return BigInt(whole + part.padEnd(places,'0'));
+  });
+  function moneyAtScale(total) {
+    const raw=(total<0n ? -total : total).toString().padStart(places+1,'0');
+    const amount=(total<0n ? '-' : '')+raw.slice(0,-places)+'.'+raw.slice(-places);
+    return {amount,currency:values[0].currency};
+  }
+  return {units, digits, places, moneyAtScale};
+}
+
+export function visibleCashTotal(accounts) {
+  const values=accounts.map(a=>a.cash);
+  if (!values.length || values.some(v=>!v || v.currency!==values[0]?.currency)) return null;
+  const {units,moneyAtScale}=scaledAmounts(values);
+  return moneyAtScale(units.reduce((sum,n)=>sum+n,0n));
+}
+
 // Compare the balance and all its components at one integer scale. Keep
 // the signed gap separate from the rounding decision, even on a match.
 export function comparePositions(account) {
@@ -82,18 +104,11 @@ export function comparePositions(account) {
   if (!account.positions?.length || !account.cash || !account.balance) return unknown;
   const values = [account.balance,account.cash,...account.positions.map(p => p.market_value)];
   if (values.some(v => !v || v.currency !== account.balance.currency)) return unknown;
-  const digits = values.map(v => Math.max(2,v.amount.split('.')[1]?.length ?? 0));
-  const places = Math.max(...digits);
-  const units = values.map(v => {
-    const [whole,part = ''] = v.amount.split('.');
-    return BigInt(whole + part.padEnd(places,'0'));
-  });
+  const {units, digits, places, moneyAtScale}=scaledAmounts(values);
   const gap = units.slice(1).reduce((total,n) => total - n,units[0]);
   const magnitude = gap < 0n ? -gap : gap;
   const tolerance = digits.reduce((total,d) => total + 10n ** BigInt(places - d),0n);
-  const raw = magnitude.toString().padStart(places+1,'0');
-  const amount = (gap < 0n ? '-' : '') + raw.slice(0,-places) + '.' + raw.slice(-places);
-  return {matched:2n*magnitude <= tolerance,difference:{amount,currency:account.balance.currency}};
+  return {matched:2n*magnitude <= tolerance,difference:moneyAtScale(gap)};
 }
 
 // Preserve the original snapshot's USD-only contract.

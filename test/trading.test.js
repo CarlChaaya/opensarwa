@@ -213,4 +213,38 @@ test('ticker preview on the inline dollar ticket reads fee, shares and buying po
   assert.equal(result.data.buying_power.amount,'100.00');
   assert.equal(result.data.submitted,false);
   assert.equal(events().split('\n').filter(e=>e==='click').length,1);
+  const again=await run(['trade','preview','XYZ','--side','buy','--notional','20'],'',{TEST_TICKET:'remount'});
+  assert.equal(again.result.status,'ok');
+  assert.equal(again.result.data.estimated_shares,'0.2');
+  const inline=['trade','preview','XYZ','--side','buy','--notional','20'];
+  const split=await run(inline,'',{TEST_TICKET:'split'});
+  assert.equal(split.result.status,'ok');
+  assert.equal(split.result.data.fee.amount,'1.00');
+  const accessible=await run(inline,'',{TEST_TICKET:'accessible'});
+  assert.equal(accessible.result.status,'ok');
+  assert.equal(accessible.result.data.fee.amount,'1.00');
+  assert.equal((await run(inline,'',{TEST_TICKET:'duplicate'})).result.error.reason,'trade_fee_unverified');
+});
+
+test('headless Home and Trade skip decorative downloads without bypassing the inventory',async t=>{
+  const {run,setup,home}=fixture(t);
+  await setup();
+  const preview=await run(['trade','preview','XYZ','--side','buy','--notional','20'],'',{TEST_TICKET:'inline',TEST_ASSETS:'1'});
+  assert.equal(preview.result.status,'ok');
+  assert.equal(readdirSync(home).includes('assets'),false);
+});
+
+test('Trade navigation reuses an approved Home without a second application load',async t=>{
+  const {run,setup,events}=fixture(t);
+  await setup();
+  const {result}=await run(['trade','preview','XYZ','--side','buy','--notional','20'],'',{TEST_TICKET:'navigation'});
+  assert.equal(result.status,'ok');
+  assert.equal(result.data.submitted,false);
+  assert.doesNotMatch(events(),/\/trade\n/);
+  assert.equal(events().split('\n').filter(e=>e==='click').length,2);
+  const menu=await run(['trade','preview','XYZ','--side','buy','--notional','20'],'',
+    {TEST_TICKET:'navigation',TEST_TRADE_NAV:'menu'});
+  assert.equal(menu.result.status,'ok');
+  assert.equal(menu.result.data.submitted,false);
+  assert.doesNotMatch(events(),/\/trade\n/);
 });

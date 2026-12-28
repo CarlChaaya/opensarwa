@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
-import { readTrade } from '../src/trade.js';
+import { readTrade, readCashBreakdown } from '../src/trade.js';
 import { loading, renderTimeout } from './fixtures.js';
 
 const address = 'https://www.sarwa.co/trade';
@@ -97,4 +97,21 @@ test('cash-only Trade reads accept a single visible cash label when the holdings
   assert.deepEqual(await readTrade(page,650,true),{cash:usd('1234.00')});
   await page.setContent('<main><section aria-label="Your Holdings">'+cashButton+cashButton+'</section></main>');
   assert.equal((await readTrade(page,450,true)).cash,null);
+});
+
+test('cash breakdown scopes a labeled panel independently of its heading and rechecks cash',async()=>{
+  await page.goto(address+'/cash-breakdown');
+  const panel='<h2>Cash Breakdown</h2><div>Equities buying power $900.00</div>'+
+    '<section aria-label="Cash Breakdown"><div>Total cash</div><h2>$1,234.00</h2>'+
+    '<h3>Cash balances</h3><div>Cash available to withdraw</div><div>$50.00</div>'+
+    '<div>Equities <span>buying power</span></div><div>$ <span>90.00</span></div>'+
+    '<div>Funds held against orders</div><div>$0.00</div>'+
+    '<div>Crypto buying power</div><div>$80.00</div></section>';
+  await page.setContent(panel);
+  const result=await readCashBreakdown(page,usd('1234'));
+  assert.deepEqual(result,{cash:usd('1234.00'),available_to_withdraw:usd('50.00'),
+    equities_buying_power:usd('90.00'),held_for_orders:usd('0.00'),crypto_buying_power:usd('80.00')});
+  await assert.rejects(readCashBreakdown(page,usd('1233.99')),{message:'cash_changed'});
+  await page.setContent(panel.replace('Crypto buying power','Equities buying power'));
+  assert.equal((await readCashBreakdown(page,usd('1234'))).equities_buying_power,null);
 });

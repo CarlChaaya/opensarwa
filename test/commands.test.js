@@ -9,6 +9,7 @@ import { after, test } from 'node:test';
 import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { table } from '../src/table.js';
 
 const home = mkdtempSync(join(tmpdir(), 'opensarwa-test-'));
 const directory = join(home, '.opensarwa');
@@ -760,7 +761,7 @@ test('manual Trade review requires an operator and the approved Trade account an
 
 test('cash via saved login separates Trade buying power from cash, skips activity and supports MCP',async()=>{
   const visits=join(home,'cash-visits');
-  const extra={TEST_PAGE:'combined',TEST_LOG:visits};
+  const extra={TEST_PAGE:'combined',TEST_LOG:visits,TEST_CASH_SPA:'1'};
   await command(['login'],extra);
   try {
     const result=await command(['cash'],extra);
@@ -772,6 +773,11 @@ test('cash via saved login separates Trade buying power from cash, skips activit
     assert.equal(trade.held_for_orders.amount,'0.25');
     assert.equal(trade.crypto_buying_power.amount,'0.33');
     assert.equal(result.data.accounts.find(a=>a.type==='invest').cash.amount,'25.00');
+    assert.deepEqual(result.data.visible_cash_total,{amount:'26.00',currency:'USD'});
+    const text=table(result.data);
+    assert.match(text,/Visible cash +26\.00 USD/);
+    assert.match(text,/Equity buying power +0\.75 USD/);
+    assert.doesNotMatch(text,/unknown/);
     assert.doesNotMatch(readFileSync(visits,'utf8'),/transactions/);
     assert.doesNotMatch(JSON.stringify(result),/net_deposits|activity|positions|XYZ/);
     const client=new Client({name:'cash',version:'1'});
@@ -779,6 +785,21 @@ test('cash via saved login separates Trade buying power from cash, skips activit
       await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp','--tools','sarwa_get_cash'],env:{...env,...extra}}));
       const output=await client.callTool({name:'sarwa_get_cash',arguments:{account:trade.id}});
       assert.deepEqual(output.structuredContent.data.accounts,[trade]);
+    assert.deepEqual(output.structuredContent.data.visible_cash_total,trade.cash);
     } finally {await client.close();}
+  } finally {await command(['disconnect']);}
+});
+
+test('Trade navigation reads the verified cash breakdown without reloading the application',async()=>{
+  const visits=join(home,'cash-nav');
+  const extra={TEST_PAGE:'cards',TEST_LOG:visits,TEST_TRADE_NAV:'1',TEST_CASH_SPA:'spaced'};
+  await command(['login'],extra);
+  try {
+    const result=await command(['cash'],extra);
+    assert.equal(result.data.accounts[0].equities_buying_power.amount,'0.75');
+    assert.equal(readFileSync(visits,'utf8'),'/home\nclick\nclick\n');
+    const checked=await command(['verify','--saved'],extra);
+    assert.equal(checked.checks[0].positions,'matched');
+    assert.equal(readFileSync(visits,'utf8'),'/home\nclick\nclick\n/home\nclick\n/trade/transactions\n');
   } finally {await command(['disconnect']);}
 });

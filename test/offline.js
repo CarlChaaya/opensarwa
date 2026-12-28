@@ -152,6 +152,10 @@ async function fixture(context,options) {
   let overviews = 0;
   await context.route('**/*', route => {
     const url = route.request().url();
+    if (process.env.TEST_ASSETS && url.endsWith('/decorative.png')) {
+      appendFileSync(join(home,'assets'),'loaded');
+      return route.abort();
+    }
     if (process.env.TEST_LIFETIME && existsSync(join(home,'expire'))) {
       return route.fulfill({status:401,body:'<main>Signed out</main>'});
     }
@@ -171,7 +175,7 @@ async function fixture(context,options) {
         '/trade/transactions': '<div><div>Time</div><div>Activity Type</div><div>Price</div><div>Amount</div><div>Total Cost/Credit</div></div>' +
           '<button><span>4/1/25 12:00</span><span>Buy XYZ</span><span>$25.00</span><span>2 shares</span><span>-$50.00</span></button>'
       };
-      if (process.env.TEST_TICKET==='inline') {
+      if (['inline','remount','split','duplicate','navigation','accessible'].includes(process.env.TEST_TICKET)) {
         views['/trade']=`<main><input type="text" aria-label="Search for stocks and crypto" placeholder="Search for an asset">
           <div id="results" hidden><button id="stock"><span>XYZ</span> Example Index ETF</button><button>XYZG Other ETF</button></div></main>
           <script>
@@ -189,6 +193,28 @@ async function fixture(context,options) {
             };
           };
           </script>`;
+        if (process.env.TEST_TICKET==='accessible') {
+          views['/trade']=views['/trade'].replace('id="buy">Buy XYZ','aria-label="Buy XYZ" id="buy">')
+            .replace('<span>Fee</span>','<span>Fee:</span>')
+            .replace('Buying Power','Buying power')
+            .replace('<span>XYZ price</span>','<span>XYZ Price</span>');
+        }
+        if (['split','duplicate'].includes(process.env.TEST_TICKET)) {
+          views['/trade']=views['/trade'].replace('XYZ price','<span>XYZ</span> price')
+            .replace('Estimated number of shares','Estimated number <span>of shares</span>')
+            .replace('<span>$1.00</span>','<span>$<span>1.00</span></span>')
+            .replace('Buying Power','Buying <span>Power</span>');
+          if (process.env.TEST_TICKET==='duplicate') views['/trade']=views['/trade'].replace('<span>Fee</span>','<span>Fee</span><span>$0.00</span><span>Fee</span>');
+        }
+        if (process.env.TEST_TICKET==='remount') views['/trade']+=`<script>
+          document.querySelector('input').onfocus=function(){
+            const active=document.createElement('input');
+            active.setAttribute('aria-label','Search for stocks and crypto');
+            active.oninput=()=>document.querySelector('#results').hidden=active.value!=='XYZ';
+            this.replaceWith(active);
+            active.focus();
+          }
+        </script>`;
       } else if (process.env.TEST_TICKET) {
         views['/trade']=orderPage;
         if (process.env.TEST_TICKET==='lost') views['/trade']=orderPage.replaceAll("pair('Order ID','venue-123')","pair('Order ID','')");
@@ -199,6 +225,16 @@ async function fixture(context,options) {
         '<div>Total deposits</div><div>$80.00</div><div>Cash available to withdraw</div><div>$0.50</div>'+
         '<div>Equities buying power</div><div>$0.75</div><div>Funds held against orders</div><div>$0.25</div>'+
         '<div>Crypto buying power</div><div>$0.33</div></main>';
+      if (process.env.TEST_CASH_SPA) {
+        if (process.env.TEST_CASH_SPA==='spaced') {
+          views['/trade']=views['/trade'].replace('Total Cash: 1.00 USD','Total Cash <span>:</span> $ <span>1.00</span> USD');
+        }
+        views['/trade/cash-breakdown']=views['/trade/cash-breakdown'].replace('Equities buying power','Equities <span>buying power</span>')
+          .replace('Cash available to withdraw','Cash available <span>to withdraw</span>');
+        views['/trade']+='<script>document.querySelector("button").onclick=()=>{history.pushState(null,"","/trade/cash-breakdown");document.body.innerHTML='+
+          JSON.stringify(views['/trade/cash-breakdown'])+'}</script>';
+        views['/trade/cash-breakdown']='<h2>Cash Breakdown</h2>';
+      }
       if (path === '/home') overviews++;
       if (timing === 'late') {
         views['/trade'] = views['/trade'].replace('1.00 USD','2.00 USD') +
@@ -216,6 +252,22 @@ async function fixture(context,options) {
       if (process.env.TEST_PAGE === 'combined') {
         views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
+      }
+      if (process.env.TEST_TICKET==='navigation' || process.env.TEST_TRADE_NAV) {
+        const trade=views['/trade'];
+        views['/home']+='<nav><button id="trade">Trade</button></nav><script>'+
+          'document.querySelector("#trade").onclick=()=>{history.pushState(null,"","/trade");'+
+          'document.body.innerHTML='+JSON.stringify(trade.split('<script>')[0])+';'+
+          (trade.split('<script>')[1]?.split('</script>')[0] ?? '')+
+          '}</script>';
+        if (process.env.TEST_TRADE_NAV==='menu') {
+          views['/home']=views['/home'].replace('<nav><button id="trade">Trade</button></nav>',
+            '<div><div role="button">Home</div><div role="button" id="trade">Trade</div></div>');
+        }
+        views['/trade']='<div role="alert">Trade cannot be opened from a bookmark</div>';
+      }
+      if (process.env.TEST_ASSETS && options.headless) {
+        for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';
       }
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });

@@ -48,3 +48,24 @@ test('ambiguous or unexpected arguments never start a read', t => {
     assert.equal(JSON.parse(raw).status,'blocked');
   }
 });
+
+test('visible cash avoids partial and mixed totals and never includes buying power',async()=>{
+  const {visibleCashTotal}=await import('../src/values.js');
+  const money=(amount,currency='USD')=>({amount,currency});
+  const row=(amount,currency)=>({cash:money(amount,currency),equities_buying_power:money('200.00')});
+  assert.deepEqual(visibleCashTotal([row('2.30'),row('0.10')]),money('2.40'));
+  assert.deepEqual(visibleCashTotal([row('-2.2','AED'),row('2.10','AED')]),money('-0.10','AED'));
+  assert.deepEqual(visibleCashTotal([row('9007199254740993.004'),row('0.006')]),money('9007199254740993.010'));
+  assert.equal(visibleCashTotal([]),null);
+  assert.equal(visibleCashTotal([row('1'),{cash:null}]),null);
+  assert.equal(visibleCashTotal([row('0','AED'),row('2.20')]),null);
+});
+
+test('cash table keeps withdrawal amounts from other account types when available',async()=>{
+  const {table}=await import('../src/table.js');
+  const cash={amount:'100.00',currency:'USD'};
+  const save={type:'save',cash,equities_buying_power:null,available_to_withdraw:{...cash,amount:'55.00'}};
+  const text=table({accounts:[save],retrieved_at:'2025-03-01T12:00:00Z'});
+  assert.match(text,/Withdrawable +55.00 USD/);
+  assert.doesNotMatch(text,/buying power|unknown/);
+});

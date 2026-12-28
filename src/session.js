@@ -12,7 +12,7 @@ import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashbo
 import { Blocked, reconcilePositions } from './values.js';
 import { readPortfolio } from './portfolio.js';
 import { readActivity } from './activity.js';
-import { readCashBreakdown, readTrade } from './trade.js';
+import { openCashBreakdown, readTrade } from './trade.js';
 import { installBrowser } from './setup.js';
 
 const directory = join(homedir(), '.opensarwa');
@@ -165,7 +165,7 @@ function inventory(snapshot) {
 }
 
 async function openPage(page, address) {
-  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:address === loginURL ? 45_000 : 30_000 }).catch(error => {
+  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:45_000 }).catch(error => {
     if (error.name === 'TimeoutError') throw new Blocked(address === loginURL ? 'login_timeout' : 'timeout');
     throw error;
   });
@@ -175,6 +175,39 @@ async function openPage(page, address) {
   if (address !== loginURL && response.request().redirectedFrom()) {
     throw new Blocked(page.url() === loginURL ? 'sign_in_required' : 'unverified_address');
   }
+}
+
+const tradeURL = 'https://www.sarwa.co/trade';
+
+// Outside interactive sign-in and review the reader needs rendered text,
+// controls and styles. Avoid downloading unrelated images and video.
+function resource(route) {
+  const request=route.request();
+  if (request.method()==='GET' && ['image','media'].includes(request.resourceType())) return route.abort();
+  return route.fallback();
+}
+
+// Prefer the app's own navigation after checking the approved inventory.
+// Never follow a supplied href, a form control or a button inside a ticket.
+async function openTrade(page) {
+  const nav = page.getByRole('button',{name:'Trade',exact:true});
+  if (await nav.count()!==1) return openPage(page,tradeURL);
+  const control=await nav.elementHandle({timeout:3000});
+  try {
+    const valid=await control.evaluate(el=>{
+      if (!location.pathname.startsWith('/home') || el.closest('form,a,dialog,[role=dialog],[inert]') ||
+          el.form || el.querySelector('input,textarea,select,a,button,[role=button]') ||
+          el.innerText.trim()!=='Trade') return false;
+      if (el.closest('nav,[role=navigation]')) return true;
+      // Some app menus group the Home and Trade buttons without a nav role.
+      const peers=el.parentElement.querySelectorAll(':scope > button,:scope > [role=button]');
+      return [...peers].some(peer=>peer.innerText.trim()==='Home' && peer.checkVisibility() &&
+        !peer.closest('[aria-hidden=true],[hidden]'));
+    });
+    if (!valid) return openPage(page,tradeURL);
+    await control.click({timeout:3000});
+  } finally {await control.dispose();}
+  await page.waitForURL(tradeURL,{timeout:10000,waitUntil:'domcontentloaded'});
 }
 
 export async function macApproval(stage, signal, products = []) {
@@ -351,7 +384,6 @@ export async function withTradeSession(account, task) {
           (account!==undefined && trades[0].alias!==account) || trades[0].balance.currency !== 'USD') {
         throw new Blocked('trade_account_required');
       }
-      const address = 'https://www.sarwa.co/trade';
       const safe = url => /^https:\/\/www\.sarwa\.co\/trade(?:[/?#]|$)/.test(url);
       let blocked = false;
       const reject = () => { blocked=true; void page.close().catch(()=>{}); };
@@ -361,21 +393,21 @@ export async function withTradeSession(account, task) {
       page.context().on('page',reject);
       await page.context().route('**/*',route=>{
         const request=route.request();
-        if (!request.isNavigationRequest()) return route.fallback();
+        if (!request.isNavigationRequest()) return resource(route);
         let frame;
         try { frame=request.frame(); } catch { return route.abort(); }
         if (frame===page.mainFrame() && request.method()==='GET' && safe(request.url())) return route.fallback();
         if (frame===page.mainFrame()) blocked=true;
         return route.abort();
       });
-      await openPage(page,address);
+      await openTrade(page);
       function validate() {
         const current=approval();
         if (!current || Object.keys(state).some(k=>current[k]!==state[k])) throw new Blocked('permission_required');
         if (blocked || page.isClosed() || !safe(page.url())) throw new Blocked('order_changed');
       }
       validate();
-      if (page.url()!==address) throw new Blocked('unverified_address');
+      if (page.url()!==tradeURL) throw new Blocked('unverified_address');
       return work(page,validate,trades[0].alias);
     }));
   });
@@ -473,7 +505,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
   }
   const guard = route => {
     const request = route.request();
-    if (!request.isNavigationRequest()) return route.fallback();
+    if (!request.isNavigationRequest()) return resource(route);
     // Embedded help and analytics frames aren't account views. Keep them
     // blocked without confusing them with attempts to replace the main page.
     let frame;
@@ -528,13 +560,18 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       if (scope !== 'activity') {
         checkpoint?.(result,'trade');
         progress?.('Checking Trade holdings.');
-        await visit('https://www.sarwa.co/trade');
-        const holdings = await readTrade(page, undefined, scope === 'details' || scope === 'cash',
+        if (rejected) throw new Blocked(rejected);
+        pending=tradeURL;
+        try { await openTrade(page); }
+        finally { pending=undefined; }
+        if (rejected) throw new Blocked(rejected);
+        const holdings = await readTrade(page, scope==='cash' ? 25000 : undefined, scope === 'details' || scope === 'cash',
           scope === 'positions' || verifying ? account.balance : undefined);
         if (holdings?.cash) account.cash = holdings.cash;
-        if (scope==='cash') {
-          await visit('https://www.sarwa.co/trade/cash-breakdown');
-          Object.assign(account,await readCashBreakdown(page,account.cash));
+        if (scope==='cash' && account.cash) {
+          pending=tradeURL+'/cash-breakdown';
+          try { Object.assign(account,await openCashBreakdown(page,account.cash)); }
+          finally { pending=undefined; }
         }
         if (holdings?.positions?.length) account.positions = holdings.positions;
       }
