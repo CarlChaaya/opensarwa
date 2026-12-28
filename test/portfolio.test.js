@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { readDashboard } from '../src/dashboard.js';
 import { readPortfolio } from '../src/portfolio.js';
-import { investHome } from './fixtures.js';
+import { investHome, loading, renderTimeout } from './fixtures.js';
 import { comparePositions, reconcilePositions } from '../src/values.js';
 
 const home = 'https://www.sarwa.co/home?initial=false';
@@ -16,13 +16,14 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function setup() {
+async function setup(markup = investHome) {
   await page.goto(home);
-  await page.setContent(investHome);
-  return (await readDashboard(page, home, key, 500)).accounts[0];
+  await page.setContent(markup);
+  return (await readDashboard(page, home, key, renderTimeout)).accounts[0];
 }
 test('Invest reads only current holdings, matching the approved portfolio, plus activity', async () => {
-  const a = await setup();
+  const a = await setup(loading + investHome);
+  assert.equal(await page.locator('#loading').count(), 0);
   await readPortfolio(page, a, key);
   assert.equal(a.positions[0].symbol, 'XYZ');
   assert.equal(a.cash.amount, '25.00');
@@ -51,7 +52,7 @@ test('Invest selects the approved visible Home card even when balances are headi
   ]) {
     await page.goto(home);
     await page.setContent(investHome.replace(...replacement));
-    const a = (await readDashboard(page,home,key,500)).accounts[0];
+    const a = (await readDashboard(page,home,key,renderTimeout)).accounts[0];
     await readPortfolio(page,a,key,'positions');
     assert.equal(reconcilePositions(a),true);
     assert.doesNotMatch(JSON.stringify(a),/PRIVATE|TEST|accountNumber/);

@@ -1,3 +1,8 @@
+// Allow several 250 ms polls for a slow first render, including on busy CI workers.
+export const renderTimeout = 3_000;
+export const loading = '<div id="loading" aria-busy="true">Loading</div>' +
+  '<script>setTimeout(() => document.querySelector("#loading").remove(), 650)</script>';
+
 export const account = (product, id, amount, extra = '', ownership = 'Individual') => `
   <article>
     <h3>${product}</h3>

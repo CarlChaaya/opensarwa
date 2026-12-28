@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { dashboardURL, loginURL, readDashboard, waitForOverview } from '../src/dashboard.js';
-import { account, section, dashboard } from './fixtures.js';
+import { account, section, dashboard, loading, renderTimeout } from './fixtures.js';
 
 const address = new URL('/dashboard', loginURL).href;
 const key = 'synthetic-test-only';
@@ -22,11 +22,12 @@ after(async () => browser?.close());
 
 async function read(markup) {
   await page.setContent(markup);
-  return readDashboard(page, address, key, 500);
+  return readDashboard(page, address, key, renderTimeout);
 }
 
 test('two different rendered reads use stable private aliases, precise amounts, and no controls', async () => {
-  const first = await read(dashboard());
+  const first = await read(dashboard().replace('<main>', '<main>' + loading));
+  assert.equal(await page.locator('#loading').count(), 0);
   const next = await read(dashboard('USD 3,500.90'));
   assert.equal(first.status, 'partial');
   assert.equal(first.scope, 'visible_accounts_only');
@@ -63,7 +64,7 @@ test('pending activity stays pending and indistinguishable duplicates make the t
   const [ambiguous] = (await read(duplicate)).accounts;
   assert.equal(ambiguous.activity, null);
   assert.equal(ambiguous.coverage.activity, 'unknown');
-  const scoped = await readDashboard(page, address, key, 500, 'activity');
+  const scoped = await readDashboard(page, address, key, renderTimeout, 'activity');
   assert.deepEqual(scoped.accounts[0].activity.map(row => row.indistinguishable),[true,true]);
   assert.equal(scoped.accounts[0].positions,null);
 });
@@ -172,7 +173,7 @@ test('Home recognizes only the fixed initial flag and reconciles visible Invest 
     '<h4>Explore another product</h4><button>Earn with Sarwa Save Accounts</button>';
   const render = async body => {
     await page.setContent(body);
-    return readDashboard(page, home, key, 600);
+    return readDashboard(page, home, key, renderTimeout);
   };
   const data = await render(markup);
   assert.deepEqual(data.accounts.map(a => a.product), ['Invest','Trade']);
@@ -183,7 +184,7 @@ test('Home recognizes only the fixed initial flag and reconciles visible Invest 
   assert.equal(data.inventory.home_earnings_reconciled, true);
   assert.doesNotMatch(JSON.stringify(data), /PRIVATE/);
   await page.setContent(markup.replace('-$12.12','-$12.13'));
-  const checked = await readDashboard(page,home,key,600,'details');
+  const checked = await readDashboard(page,home,key,renderTimeout,'details');
   assert.equal(checked.inventory.home_earnings_reconciled,false);
   assert.equal(checked.accounts[0].earnings,null);
   assert.equal(checked.accounts[0].coverage.earnings,'unknown');
@@ -199,7 +200,7 @@ test('Home waits for a settled session without reading a sign-in form', async ()
   const ready = '<div><span>Overall balance</span><div>$30.00</div><span>Earnings</span><div>$1.00</div><div>Returns</div></div>' +
     '<button>Sarwa Trade Account Balance Earnings $30.00 3.45% $1.00</button>';
   await page.setContent('<h1>Sign in</h1><script>setTimeout(() => document.body.innerHTML = ' + JSON.stringify(ready) + ', 100)</script>');
-  assert.equal((await readDashboard(page, home, key, 1000)).accounts[0].product, 'Trade');
+  assert.equal((await readDashboard(page, home, key, renderTimeout)).accounts[0].product, 'Trade');
   await page.setContent('<h1>Sign in</h1><input type="password">');
   await assert.rejects(readDashboard(page,home,key,300), {message:'sign_in_required'});
 });

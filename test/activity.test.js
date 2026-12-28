@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { readActivity } from '../src/activity.js';
+import { loading, renderTimeout } from './fixtures.js';
 
 const address = 'https://www.sarwa.co/trade/transactions';
 let browser, page;
@@ -25,16 +26,17 @@ const buy = row('11/4/26 19:15', 'Buy XYZ', '$23.10', '0.12 shares', '-$2.77');
 async function read(body, heading = header) {
   await page.setContent('<main><button onclick="this.remove()">Download CSV</button><button>Filters</button>' +
     heading + '<div>' + body + '</div><a href="/next">Next</a></main>');
-  return readActivity(page, 350);
+  return readActivity(page, renderTimeout);
 }
 
 test('reads only visible typed rows, preserving date order, decimal precision and signs without interaction', async () => {
-  const result = await read('<div><svg></svg><div>A</div><div>B</div><div>C</div><div>D</div></div>' + dividend + buy +
+  const result = await read(loading + '<div><svg></svg><div>A</div><div>B</div><div>C</div><div>D</div></div>' + dividend + buy +
     row('12/31/2025 00:00', 'Sell BRK.B', '$1,000.00', '1 share', '+$1,000.00') +
     row('01/10/2026 10:33', 'Cash deposit', '-', '-', '+$5,000.00') +
     row('03/14/2026 17:00', 'Interest', '-', '-', '+$0.0030') +
     row('03/14/2026 17:01', 'Reward', '-', '-', '+$2.50') +
     '<div hidden>' + dividend + '</div>' + row('10/21/2026 10:21', 'PRIVATE free text', '-', '-', '+$7.00'));
+  assert.equal(await page.locator('#loading').count(), 0);
   assert.deepEqual(result[0], {
     date: '2024-02-29', time: '09:07', kind: 'Dividend', symbol: 'XYZ',
     amount: { amount: '0.01', currency: 'USD' }, status: 'unknown'
@@ -90,7 +92,7 @@ test('trade rows rendered as buttons are read without opening an order', async (
   await page.goto(address);
   const tradeButton = buy.replace(/^<div>/, '<button onclick="this.remove()">').replace(/<\/div>$/, '</button>');
   await page.setContent('<main>' + header + dividend + tradeButton + '</main>');
-  const rows = await readActivity(page, 600);
+  const rows = await readActivity(page, renderTimeout);
   assert.deepEqual(rows.map(r => r.kind), ['Dividend', 'Buy']);
   assert.equal(await page.locator('button').count(), 1);
 });
@@ -98,7 +100,7 @@ test('trade rows rendered as buttons are read without opening an order', async (
 test('reports skipped activity and repeated rows without guessing history', async () => {
   await page.goto(address);
   await page.setContent(header + dividend + dividend + row('2/29/24 10:30','PRIVATE', '-', '-', '+$8.00'));
-  const report = await readActivity(page,350,true);
+  const report = await readActivity(page,renderTimeout,true);
   assert.equal(report.observed,3);
   assert.equal(report.unsupported,1);
   assert.equal(report.rows.length,2);
