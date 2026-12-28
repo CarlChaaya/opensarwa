@@ -1,0 +1,22 @@
+// Local owner confirmation. The browser handles every sign-in and verification field.
+import AppKit
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let review = CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "review"
+let alert = NSAlert()
+alert.window.level = .floating
+alert.window.collectionBehavior = [.moveToActiveSpace]
+if review {
+    alert.messageText = "Review Sarwa access"
+    alert.informativeText = "Sign in privately on www.sarwa.co in the separate window. Check your agreements for automated reads, local session storage and use by your chosen client.\n\nWhen all authorized accounts are visible, continue only if allowed. If unsure, stop here. No dashboard data has been read yet."
+    alert.addButton(withTitle:"Permitted — check visible accounts")
+} else {
+    let names = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+    guard !names.isEmpty && names.count < 1800 else {exit(2)}
+    alert.messageText = "Confirm the visible account list"
+    alert.informativeText = names + "\n\nOnly proceed if this matches your authorized accounts. Local applications, the CLI and MCP clients can request balances, positions and activity while the session is valid. No automatic refresh or trading."
+    alert.addButton(withTitle:"Allow read-only requests")
+}
+alert.addButton(withTitle:"Cancel").keyEquivalent = "\u{1b}"
+app.activate(ignoringOtherApps:true)
+exit(alert.runModal() == .alertFirstButtonReturn ? 0 : 2)

@@ -1,0 +1,120 @@
+import { z } from 'zod';
+import { account, accountView } from './accounts.js';
+import { decimal, id, input, money, operation, valuationTime, visibility } from './contracts.js';
+import { readAccounts } from './session.js';
+import { reconcilePositions } from './values.js';
+
+const source = z.enum(['home','dashboard','invest','trade']);
+const fields = ['cash','unsettled_cash','net_deposits','invested_value','buying_power','available_to_withdraw','fees','earnings'];
+const financial = Object.fromEntries(fields.map(name => [name,money.nullable()]));
+const detailFields = [...fields,'return_percent','risk_out_of_seven'];
+const coverage = account.shape.coverage.extend(Object.fromEntries(detailFields.map(name => [name,visibility])));
+const instrument = z.string().regex(/^[A-Z][A-Z0-9.-]{0,9}$/);
+const position = z.strictObject({
+  symbol:instrument, quantity:decimal, market_value:money, current_price:money.optional(),
+  weight_percent:decimal.optional(), performance_percent:decimal.optional()
+});
+
+const activity = z.strictObject({
+  date:z.union([z.iso.date(),z.iso.datetime({offset:true})]),
+  time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+  kind:z.enum(['Buy','Sell','Deposit','Withdrawal','Dividend','Tax','Fee','Transfer','Interest',
+    'Reward','Funds invested','Management fee']),
+  status:z.enum(['unknown','Pending','Processing','Partially filled','Filled','Posted','Settled',
+    'Completed','Cancelled','Rejected','Failed']),
+  amount:money, symbol:instrument.optional(), quantity:decimal.optional(), price:money.optional(),
+  indistinguishable:z.literal(true).optional()
+});
+const asOf = {id,source,valuation_time:valuationTime};
+function origin(a, result) {
+  return a.source ?? (result.inventory.home_balance_reconciled ? 'home' : 'dashboard');
+}
+
+export const details = operation({
+  command:'accounts get', name:'sarwa_get_account', params:input({account:id}),
+  description:'Get one approved account by ID, including available cash measures and fees. Missing fields are unknown. Use accounts list for IDs.',
+  data:z.strictObject({
+    retrieved_at:z.iso.datetime(), source, home_earnings_reconciled:z.boolean().nullable(),
+    account:account.extend({...financial,coverage,return_percent:decimal.nullable(),risk_out_of_seven:z.int().min(1).max(7).nullable()})
+  }),
+  async execute({account}) {
+    const result = await readAccounts('details',account);
+    const [a] = result.accounts;
+    const view = accountView(a,result);
+    for (const field of detailFields) {
+      view[field] = a[field];
+      view.coverage[field] = a.coverage[field];
+    }
+    return {retrieved_at:new Date().toISOString(),source:origin(a,result),account:view,
+      home_earnings_reconciled:result.inventory.home_earnings_reconciled ?? null};
+  }
+});
+
+export const positions = operation({
+  command:'positions list', name:'sarwa_list_positions', params:input({account:id.optional()}),
+  description:'Read visible holdings and cash, optionally for one account ID. Report any mismatch or missing evidence. Never infer a total if positions_reconciled is not true.',
+  data:z.strictObject({
+    retrieved_at:z.iso.datetime(),
+    accounts:z.array(z.strictObject({
+      ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
+      positions_reconciled:z.boolean().nullable(),
+      reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
+      coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
+    }))
+  }),
+  async execute({account}) {
+    const result = await readAccounts('positions',account);
+    return {retrieved_at:new Date().toISOString(), accounts:result.accounts.map(a => {
+      const matched = reconcilePositions(a,true);
+      let reconciliation = 'insufficient_evidence';
+      if (matched === true) reconciliation = a.rechecked ? 'matched_after_refresh' : 'matched';
+      if (matched === false) reconciliation = a.balanceChanged ? 'balance_changed' : 'mismatch';
+      return {
+        id:a.alias, source:origin(a,result), valuation_time:a.valuation_time, cash:a.cash, balance:a.balance,
+        positions:a.positions, positions_reconciled:matched, reconciliation,
+        coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
+      };
+    })};
+  }
+});
+
+const count = z.int().nonnegative();
+const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),limit:z.int().min(1).max(100).default(50)};
+
+function activityView(a, result, {from,to,limit}) {
+  const matches = a.activity?.filter(row => {
+    const date = row.date.slice(0,10);
+    return (!from || date >= from) && (!to || date <= to);
+  });
+  const accepted = a.activity?.length ?? (a.activityReport?.observed === undefined ? null : 0);
+  return {
+    id:a.alias, source:origin(a,result), activity:matches?.slice(0,limit) ?? null,
+    coverage:{
+      complete:false, observed:a.activityReport?.observed ?? accepted,
+      accepted, unsupported:a.activityReport?.unsupported ?? (accepted === null ? null : 0),
+      ambiguous:a.activity?.filter(row => row.indistinguishable).length ?? null,
+      truncated:matches ? matches.length > limit : null
+    }
+  };
+}
+
+export const activities = operation({
+  command:'activities list', name:'sarwa_list_activities',
+  params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
+  description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. History is incomplete. Preserve indistinguishable rows.',
+  data:z.strictObject({
+    retrieved_at:z.iso.datetime(), filters:z.strictObject(filters),
+    accounts:z.array(z.strictObject({
+      id, source, activity:z.array(activity).max(100).nullable(),
+      coverage:z.strictObject({
+        complete:z.literal(false), observed:count.nullable(), accepted:count.nullable(), unsupported:count.nullable(),
+        ambiguous:count.nullable(), truncated:z.boolean().nullable()
+      })
+    }))
+  }),
+  async execute({account,...range}) {
+    const result = await readAccounts('activity',account);
+    return {retrieved_at:new Date().toISOString(),filters:range,
+      accounts:result.accounts.map(a => activityView(a,result,range))};
+  }
+});

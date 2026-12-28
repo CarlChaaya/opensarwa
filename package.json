@@ -1,0 +1,27 @@
+{
+  "name": "opensarwa",
+  "version": "0.2.0",
+  "private": true,
+  "description": "An independent Sarwa CLI, MCP server and Node.js library for account reads and offline paper trading",
+  "repository": { "type": "git", "url": "git+https://github.com/CarlChaaya/opensarwa.git" },
+  "homepage": "https://github.com/CarlChaaya/opensarwa#readme",
+  "keywords": ["sarwa", "mcp", "cli", "portfolio", "paper-trading"],
+  "type": "module",
+  "exports": "./src/index.js",
+  "files": ["src/", "SECURITY.md"],
+  "bin": {
+    "opensarwa": "src/cli.js"
+  },
+  "scripts": {
+    "test": "node scripts/test.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "playwright": "1.62.1",
+    "zod": "4.6.7"
+  },
+  "license": "MIT"
+}

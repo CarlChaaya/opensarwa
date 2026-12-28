@@ -1,0 +1,123 @@
+#!/usr/bin/env node
+import { disconnect, doctor, login, review, snapshot, status } from './session.js';
+import { accounts, demo, demoOperation } from './accounts.js';
+import { clientConfig, installBrowser } from './setup.js';
+import { details, positions, activities } from './reads.js';
+import { paperOperations } from './paper.js';
+import { table } from './table.js';
+import { run } from './errors.js';
+import { Blocked } from './values.js';
+import { z } from 'zod';
+import pkg from '../package.json' with {type:'json'};
+
+const operations = [accounts, details, positions, activities];
+const help = `opensarwa demo --format table
+opensarwa config claude|cursor|vscode|codex [--demo | --balances | --read | --paper]
+opensarwa browser install [--dry-run]
+opensarwa mcp --demo
+opensarwa accounts list [--format table | --schema]
+opensarwa accounts get --account <id>
+opensarwa positions list [--account <id>]
+opensarwa activities list [--account <id>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit 1-100]
+opensarwa demo [--format table] | doctor | status | login --guided | login --confirm-permission | review | snapshot | disconnect
+opensarwa mcp [--tools sarwa_list_accounts,sarwa_list_positions]
+opensarwa paper accounts list | paper accounts get --account paper-usd
+opensarwa paper orders preview | submit | get | list | cancel | replace
+opensarwa paper market step | paper positions list | paper activities list | paper portfolio history
+opensarwa mcp --paper
+
+Add --help for usage or --schema for a JSON contract. Paper trading uses
+synthetic TEST and FUND quotes. No command can submit an order to Sarwa.
+
+Use login only after verifying permission for automated reads and data processing.
+Enter credentials only in the dedicated browser. Financial results are private.
+Review opens an interactive browser. Disconnect removes approval and the profile.`;
+
+function parseOptions(op, args) {
+  const input = Object.create(null);
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i], value = args[i+1];
+    if (!/^--[a-z]+(-[a-z]+)*$/.test(flag) || !value || value.startsWith('--')) throw new Blocked('invalid_command');
+    const key = flag.slice(2).replaceAll('-','_');
+    if (!Object.hasOwn(op.params.shape,key) || Object.hasOwn(input,key)) throw new Blocked('invalid_command');
+    input[key] = key === 'limit' && /^\d{1,3}$/.test(value) ? Number(value) : value;
+  }
+  return input;
+}
+
+function usage(op,paper) {
+  const shape = z.toJSONSchema(op.params,{io:'input'});
+  const options = Object.entries(shape.properties).map(([name,schema]) => {
+    const flag = '--' + name.replaceAll('_','-');
+    const values = schema.enum?.join('|') ?? schema.const ?? schema.format ?? schema.type;
+    const part = flag + ' <' + values + '>';
+    return shape.required?.includes(name) ? part : '[' + part + ']';
+  });
+  options.push('[--format json|table]');
+  return ['opensarwa',...(paper ? ['paper'] : []),op.command,...options].join(' ') + '\n' + op.description;
+}
+
+async function dispatch(args) {
+  if (args[0] === 'config' && (args.length === 2 || args.length === 3)) return clientConfig(args[1],args[2]);
+  if (args[0] === 'browser' && args[1] === 'install' &&
+      (args.length === 2 || (args.length === 3 && args[2] === '--dry-run'))) return installBrowser(args.length === 3);
+  const paper = args[0] === 'paper';
+  if (paper) args = args.slice(1);
+  const op = args.length >= 2 && (paper ? paperOperations() : operations).find(o => o.command === args.slice(0,2).join(' '));
+  if (op) {
+    if (args.length === 3 && args[2] === '--schema') {
+      return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
+    }
+    if (args.length === 3 && ['--help','-h'].includes(args[2])) return usage(op,paper);
+    return op.call(parseOptions(op,args.slice(2)));
+  }
+  if (paper) throw new Blocked('invalid_command');
+  if (args[0] === 'orders') throw new Blocked(['list','get'].includes(args[1]) ? 'unsupported_view' : 'live_trading_unavailable');
+  if (args[0] === 'portfolio' && args[1] === 'history') throw new Blocked('unsupported_view');
+  if (args.length === 2 && args[0] === 'login' && args[1] === '--guided') return login(true);
+  if (args.length === 2 && args[0] === 'login' && args[1] === '--confirm-permission') return login();
+  if (args.length === 1) {
+    if (args[0] === 'demo') return demo();
+    if (args[0] === 'doctor') return doctor();
+    if (args[0] === 'status') return status();
+    if (args[0] === 'review') return review();
+    if (args[0] === 'snapshot') return snapshot();
+    if (args[0] === 'disconnect') return disconnect();
+    if (args[0] === 'login') throw new Blocked('permission_required');
+  }
+  throw new Blocked('invalid_command');
+}
+
+function serverOptions(args) {
+  if (args.length === 1) return [operations];
+  if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
+  if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
+  if (args.length === 3 && args[1] === '--tools') {
+    const names = new Set(args[2].split(','));
+    const selected = operations.filter(op => names.has(op.name));
+    const includeSnapshot = names.has('sarwa_snapshot');
+    if (selected.length + Number(includeSnapshot) === names.size) return [selected,{includeSnapshot}];
+  }
+  throw new Blocked('invalid_command');
+}
+
+async function main(args) {
+  if (!args.length || (args.length === 1 && ['--help','-h'].includes(args[0]))) return help;
+  if (args.length === 1 && args[0] === '--version') return pkg.version;
+  if (args[0] === 'mcp') {
+    const config = serverOptions(args);
+    try { await (await import('./mcp.js')).serve(...config); }
+    catch { process.exitCode = 1; }
+    return;
+  }
+  const formatted = args.at(-2) === '--format';
+  if (formatted && (!['json','table'].includes(args.at(-1)) ||
+      !['accounts','positions','activities','demo','paper'].includes(args[0]))) throw new Blocked('invalid_command');
+  const result = await dispatch(formatted ? args.slice(0,-2) : args);
+  if (formatted && result.data && args.at(-1) === 'table') return table(result.data);
+  return result;
+}
+
+const result = await run(() => main(process.argv.slice(2)));
+if (result?.status === 'blocked') process.exitCode = 1;
+if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result));

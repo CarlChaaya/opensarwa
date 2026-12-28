@@ -1,0 +1,129 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { Blocked, reconcilePositions } from './values.js';
+
+const address = 'https://www.sarwa.co/trade';
+
+// Run inside the page. Return only recognized amounts and symbols.
+function holdings({expected, cashOnly}) {
+  if (location.href !== expected) return false;
+  const visible = el => !el.closest('[hidden],[aria-hidden="true"]') &&
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getClientRects().length;
+  const any = selector => [...document.querySelectorAll(selector)].some(visible);
+  if (any('input[type=password],input[autocomplete~="one-time-code" i],iframe[title*="captcha" i]') ||
+      [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading],button')].some(el =>
+        visible(el) && /^(?:log in|sign in|verify|security check|session expired|two.factor|enter code|captcha)\b/i.test(el.innerText.trim()))) {
+    return { error: 'sign_in_required' };
+  }
+  if (!document.body || any('[aria-busy=true],[role=progressbar],dialog[open],[role=dialog]')) return false;
+
+  const scoped = [...document.querySelectorAll('[aria-label="Your Holdings"]')].filter(visible);
+  if (scoped.length > 1) return false;
+  const root = scoped[0] || document.body;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const parts = [];
+  let started = root !== document.body, ended = started;
+  while (walker.nextNode()) {
+    const node = walker.currentNode.parentElement;
+    if (!visible(node) || node.closest('script,style,svg,input,textarea,select,[contenteditable]')) continue;
+    const text = walker.currentNode.data.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    if (text === 'Your Holdings') {
+      if (started && parts.length) return false;
+      started = true;
+      continue;
+    }
+    if (!started) continue;
+    if (text === 'Start Trading' || text === 'Featured Lists' || text.startsWith('The page you are viewing is in relation to services')) { ended = true; break; }
+    const button = node.closest('button,[role=button]');
+    if (button && parts.at(-1)?.button === button) parts.at(-1).text += ' ' + text;
+    else parts.push({ button, text });
+  }
+  if (!ended) return false;
+  const decimal = s => /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s) && s.length <= 40 ?
+    s.replaceAll(',', '') : null;
+  const usd = amount => ({ amount, currency: 'USD' });
+  const cashRows = parts.filter(p => p.button && /^Total Cash\b/i.test(p.text));
+  let cash = null;
+  if (cashRows.length === 1) {
+    const match = /^Total Cash\s*:\s*(-?)\s*\$?\s*([\d,.]+)\s*USD$/.exec(cashRows[0].text);
+    if (match && decimal(match[2])) cash = usd(match[1] + decimal(match[2]));
+  }
+  const other = parts.filter(p => !cashRows.includes(p));
+  const last = other.findIndex(p => /(?:^| )1D$/.test(p.text));
+  const header = other.slice(0, last + 1).map(p => p.text).join(' ');
+  if (header.toLowerCase() !== 'all assets equities crypto options name current price position returns all 1d') return false;
+  if (cashOnly && cash) return { cash };
+  const rows = other.slice(last + 1);
+  if (!rows.length) return false;
+
+  // Bound each displayed number by half its last decimal place. Compare
+  // intervals as scaled integers so small fractional positions stay precise.
+  function interval(value, exact = false) {
+    const places = value.split('.')[1]?.length ?? 0;
+    const n = BigInt(value.replace('.', '')) * 2n;
+    const tolerance = exact ? 0n : 1n;
+    return { min: n > 0n ? n - tolerance : 0n, max: n + tolerance, scale: 2n * 10n ** BigInt(places) };
+  }
+  function fits(q, price, value) {
+    const p = interval(price), v = interval(value);
+    return q.min * p.min * v.scale <= v.max * q.scale * p.scale &&
+      q.max * p.max * v.scale >= v.min * q.scale * p.scale;
+  }
+
+  const positions = [];
+  const unknown = { cash, positions: null };
+  for (const row of rows) {
+    if (!row.button || row.text.length > 256) return unknown;
+    const line = row.text.replaceAll('−', '-').replace(/\$\s+/g, '$');
+    const returns = /(?:^|\s)[+-]?\s*\$[+-]?[\d,.]+\s*\(\s*[+-]?\s*[\d,.]+\s*%\s*\)(?=\s|$)/;
+    if (!returns.test(line)) return unknown;
+    const words = line.replace(returns, ' ').trim().split(/\s+/);
+    const symbols = words.filter(s => /^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(s));
+    const quantities = words.filter(s => decimal(s));
+    const amounts = words.filter(s => s.startsWith('$')).map(s => decimal(s.slice(1)));
+    if (words.length !== 4 || symbols.length !== 1 || quantities.length !== 1 ||
+        amounts.length !== 2 || amounts.includes(null)) return unknown;
+    const symbol = symbols[0], quantity = decimal(quantities[0]);
+    if (positions.some(p => p.symbol === symbol) || !/[1-9]/.test(quantity)) return unknown;
+    const q = interval(quantity, !quantity.includes('.'));
+    const [a, b] = amounts;
+    const direct = fits(q, a, b), reverse = fits(q, b, a);
+    if ((!direct && !reverse) || (direct && reverse && a !== b)) return unknown;
+    positions.push({ symbol, quantity, market_value: usd(direct ? b : a), current_price: usd(direct ? a : b) });
+  }
+  return { cash, positions };
+}
+
+function checkAddress(page) {
+  if (/^https:\/\/www\.sarwa\.co\/login(?:[/?#]|$)/.test(page.url())) throw new Blocked('sign_in_required');
+  if (page.url() !== address) throw new Blocked('unverified_address');
+}
+
+export async function readTrade(page, timeout = 12_000, cashOnly = false, balance) {
+  checkAddress(page);
+  let handle;
+  try {
+    handle = await page.waitForFunction(holdings, {expected:address,cashOnly}, { timeout, polling: 250 });
+    let result = await handle.jsonValue();
+    // Cash and rows can render separately. Use one complete observation,
+    // never a mixture of values from different renders.
+    if (balance && !cashOnly && !result.error && reconcilePositions({...result,balance},true) !== true) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        await delay(250);
+        checkAddress(page);
+        result = await page.evaluate(holdings,{expected:address,cashOnly});
+        if (result.error || (result && reconcilePositions({...result,balance},true) === true)) break;
+      }
+      if (!result) return {cash:null,positions:null};
+    }
+    checkAddress(page);
+    if (result.error) throw new Blocked(result.error);
+    return result;
+  } catch (error) {
+    checkAddress(page);
+    if (error.name === 'TimeoutError') return { cash: null, positions: null };
+    throw error;
+  } finally {
+    await handle?.dispose();
+  }
+}

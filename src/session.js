@@ -1,0 +1,340 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { atomicWrite, exists, privateFile, withLock } from './storage.js';
+import { z } from 'zod';
+import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashboard.js';
+import { Blocked, reconcilePositions } from './values.js';
+import { readPortfolio } from './portfolio.js';
+import { readActivity } from './activity.js';
+import { readTrade } from './trade.js';
+
+const directory = join(homedir(), '.opensarwa');
+const slots = ['browser','browser-next'];
+const marker = join(directory, 'managed-v1');
+const grant = join(directory, 'permission.json');
+const lock = join(directory, 'busy');
+const exclusive = task => withLock(lock, task);
+
+function removeProfile(slot) {
+  const path = join(directory,slot);
+  if (exists(path, true)) rmSync(path, {recursive:true});
+}
+
+function managed() {
+  if (!exists(directory, true)) return false;
+  if (!exists(marker)) throw new Blocked('unsafe_storage');
+  return true;
+}
+
+function readGrant() {
+  if (!managed() || !exists(grant)) return null;
+  let state;
+  try {
+    state = z.strictObject({
+      address: z.string(),
+      slot: z.enum(slots).default('browser'),
+      key: z.string().regex(/^[a-f0-9]{64}$/),
+      inventory: z.string().regex(/^[a-f0-9]{64}$/)
+    }).parse(JSON.parse(readFileSync(grant, 'utf8')));
+  } catch {
+    throw new Blocked('invalid_approval');
+  }
+  dashboardURL(state.address);
+  return state;
+}
+
+function approval() {
+  const state = readGrant();
+  return state && exists(join(directory,state.slot), true) ? state : null;
+}
+
+export function status() {
+  return { status: approval() ? 'configured' : 'disconnected', session: 'unchecked' };
+}
+
+export async function doctor() {
+  const { chromium } = await import('playwright');
+  return {
+    ...status(),
+    chromium:existsSync(chromium.executablePath()) ? 'installed' : 'missing',
+    debug_logging:Boolean(process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE),
+    operation_lock:existsSync(lock) ? 'present' : 'absent'
+  };
+}
+
+export async function disconnect() {
+  if (managed()) await exclusive(() => {
+    rmSync(grant, { force: true });
+    rmSync(grant + '.next', {force:true});
+    for (const slot of slots) removeProfile(slot);
+  });
+  return status();
+}
+
+async function browser(slot, interactive, work) {
+  const profile = join(directory,slot);
+  if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
+  const { chromium } = await import('playwright');
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: !interactive, channel: 'chromium', acceptDownloads: false,
+    serviceWorkers: 'block', chromiumSandbox: true,
+    ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain']
+  }).catch(() => { throw new Blocked('browser_unavailable'); });
+  try {
+    const [page] = context.pages();
+    if (!page || context.pages().length !== 1 || page.url() !== 'about:blank') throw new Blocked('unexpected_browser_state');
+    context.on('page', other => { void other.close().catch(() => {}); });
+    return await work(page);
+  } finally { await context.close(); }
+}
+
+function inventory(snapshot) {
+  const approved = snapshot.accounts.map(a => a.alias + ':' + a.ownership).sort();
+  return createHash('sha256').update(JSON.stringify(approved)).digest('hex');
+}
+
+async function openPage(page, address) {
+  const response = await page.goto(address, { waitUntil:'domcontentloaded',timeout:12_000 }).catch(error => {
+    if (error.name === 'TimeoutError') throw new Blocked('timeout');
+    throw error;
+  });
+  if ([401, 403].includes(response?.status())) throw new Blocked('sign_in_required');
+  if (response?.status() === 429) throw new Blocked('rate_limited');
+  if (!response?.ok()) throw new Blocked('unavailable');
+  if (address !== loginURL && response.request().redirectedFrom()) {
+    throw new Blocked(page.url() === loginURL ? 'sign_in_required' : 'unverified_address');
+  }
+}
+
+async function macApproval(stage, signal, products = []) {
+  const script = fileURLToPath(new URL('./confirm.swift', import.meta.url));
+  const choice = await new Promise((resolve, reject) => {
+    const dialog = spawn('/usr/bin/swift', [script, stage], { signal, stdio: ['pipe', 'ignore', 'ignore'] });
+    dialog.on('error', reject);
+    dialog.on('close', resolve);
+    dialog.stdin.on('error', reject);
+    dialog.stdin.end(products.join('\n'));
+  });
+  if (choice !== 0 || signal.aborted) throw new Blocked('approval_cancelled');
+}
+
+export async function login(guided = false) {
+  if (guided && process.platform !== 'darwin') throw new Blocked('terminal_required');
+  if (!guided && (!process.stdin.isTTY || !process.stderr.isTTY)) throw new Blocked('terminal_required');
+  if (!managed()) {
+    mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(marker, '', privateFile);
+  }
+  return exclusive(async () => {
+    // Never recreate the approved slot before commit, even if missing. A
+    // crash during sign-in must not pair a staged browser with a prior grant.
+    const current = readGrant();
+    if (current) exists(join(directory,current.slot), true);
+    const slot = slots.find(name => name !== current?.slot);
+    removeProfile(slot);
+    mkdirSync(join(directory,slot), {mode:0o700});
+    let committed = false;
+    const terminal = guided ? null : createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
+    const cancel = new AbortController();
+    terminal?.on('SIGINT', () => cancel.abort());
+    terminal?.on('close', () => cancel.abort());
+    const ask = prompt => terminal.question(prompt, { signal: cancel.signal });
+    try {
+      const state = await browser(slot, true, async page => {
+        page.on('close', () => cancel.abort());
+        page.on('framenavigated', frame => {
+          if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
+            cancel.abort();
+            void page.close().catch(() => {});
+          }
+        });
+        await openPage(page, loginURL);
+        if (new URL(page.url()).origin !== new URL(loginURL).origin) throw new Blocked('unverified_address');
+        if (guided) {
+          // Never race manual login or an OTP page. No DOM reads during sign-in.
+          try {
+            await waitForOverview(page);
+          } catch {
+            throw new Blocked(cancel.signal.aborted ? 'approval_cancelled' : 'sign_in_required');
+          }
+          await macApproval('review', cancel.signal);
+        } else {
+          await ask('Sign in only in the Sarwa browser. When all accounts are visible, press Enter here. ');
+        }
+        if (page.url() === loginURL) throw new Blocked('sign_in_required');
+        const address = dashboardURL(page.url());
+        const key = randomBytes(32).toString('hex');
+        const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
+        const products = snapshot.accounts.map(a => a.product + ' (' + a.ownership + ')');
+        if (guided) {
+          await macApproval('approve', cancel.signal, products);
+        } else {
+          const confirm = await ask(
+            'Detected ' + products.length + ' accounts — ' + products.join(', ') +
+            '\nType YES only if these cover your authorized accounts and you approve recurring reads. ');
+          if (confirm !== 'YES') throw new Blocked('approval_cancelled');
+        }
+        if (cancel.signal.aborted || page.isClosed() || page.url() !== address) throw new Blocked('approval_cancelled');
+        return { address, key, inventory: inventory(snapshot) };
+      });
+      atomicWrite(grant, {...state,slot});
+      committed = true;
+      if (current) removeProfile(current.slot);
+      return status();
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Blocked('approval_cancelled');
+      throw error;
+    } finally {
+      terminal?.close();
+      if (!committed) removeProfile(slot);
+    }
+  });
+}
+
+// Interactive comparison with the signed-in site. No data leaves this command.
+// Never expose a visible, full-rights session as an MCP tool.
+export async function review() {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) throw new Blocked('terminal_required');
+  if (!managed()) throw new Blocked('permission_required');
+  return exclusive(async () => {
+    const state = approval();
+    if (!state) throw new Blocked('permission_required');
+    await browser(state.slot, true, async page => {
+      page.on('framenavigated', frame => {
+        if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
+          void page.close().catch(() => {});
+        }
+      });
+      await openPage(page, state.address);
+      if (inventory(await readDashboard(page, state.address, state.key)) !== state.inventory) {
+        throw new Blocked('inventory_changed');
+      }
+      process.stderr.write('Review the displayed figures privately. Close the browser to finish.\n');
+      await page.waitForEvent('close', { timeout: 300_000 }).catch(error => {
+        if (error.name !== 'TimeoutError') throw error;
+      });
+    });
+    return status();
+  });
+}
+
+export function snapshot() {
+  return readAccounts('snapshot');
+}
+
+export async function readAccounts(scope, alias) {
+  if (!managed()) throw new Blocked('permission_required');
+  return exclusive(async () => {
+    const state = approval();
+    if (!state) throw new Blocked('permission_required');
+    return browser(state.slot, false, async page => {
+      // Allow one main-frame GET per requested view. Never follow a site link
+      // or accept a destination from the caller or dashboard text.
+      let pending, rejected;
+      async function visit(address) {
+        if (rejected) throw new Blocked(rejected);
+        pending = address;
+        await openPage(page, address);
+        if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
+      }
+      await page.context().route('**/*', route => {
+        const request = route.request();
+        if (!request.isNavigationRequest()) return route.fallback();
+        // Embedded help and analytics frames aren't account views. Keep them
+        // blocked without confusing them with attempts to replace the main page.
+        let frame;
+        try { frame = request.frame(); } catch { /* initial popup */ }
+        if (frame?.parentFrame()) return route.abort();
+        if (frame === page.mainFrame() && request.method() === 'GET' && request.url() === pending) {
+          pending = undefined;
+          return route.fallback();
+        }
+        rejected = request.url() === loginURL ? 'sign_in_required' : 'unverified_address';
+        return route.abort();
+      });
+      try {
+        await visit(state.address);
+        const selectTable = alias && (scope === 'positions' || scope === 'activity');
+        let result = await readDashboard(page, state.address, state.key, undefined, selectTable ? 'accounts' : scope);
+        if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
+        const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
+        if (alias) {
+          const target = result.accounts.findIndex(a => a.alias === alias);
+          if (target < 0) throw new Blocked('account_not_found');
+          // The fallback layout can contain every account's tables on one page.
+          // Verify the index again after extracting just the selected panel.
+          if (selectTable && !result.inventory.home_balance_reconciled) {
+            result = await readDashboard(page, state.address, state.key, undefined, scope, target);
+            if (inventory(result) !== state.inventory || result.accounts[target]?.alias !== alias) {
+              throw new Blocked('inventory_changed');
+            }
+          }
+          result.accounts = [result.accounts[target]];
+        }
+        if (scope === 'accounts') return result;
+        if (!result.inventory.home_balance_reconciled) return result;
+        const investments = result.accounts.filter(a => a.product === 'Invest');
+        for (const [i, account] of investments.entries()) {
+          if (i) {
+            await visit(state.address);
+            const again = await readDashboard(page, state.address, state.key, undefined, 'accounts');
+            if (inventory(again) !== state.inventory) throw new Blocked('inventory_changed');
+          }
+          await readPortfolio(page, account, state.key, scope);
+          if (scope !== 'snapshot') account.source = 'invest';
+        }
+        const trades = result.accounts.filter(a => a.product === 'Trade');
+        if (tradeCount === 1 && trades.length === 1) {
+          const [account] = trades;
+          if (scope !== 'snapshot') account.source = 'trade';
+          if (scope !== 'activity') {
+            await visit('https://www.sarwa.co/trade');
+            const holdings = await readTrade(page, undefined, scope === 'details',
+              scope === 'positions' ? account.balance : undefined);
+            if (holdings?.cash) account.cash = holdings.cash;
+            if (holdings?.positions?.length) account.positions = holdings.positions;
+          }
+          if (scope === 'activity' || scope === 'snapshot') {
+            await visit('https://www.sarwa.co/trade/transactions');
+            const report = await readActivity(page, undefined, true);
+            if (report?.rows?.length) account.activity = report.rows;
+            if (scope === 'activity') account.activityReport = report;
+          }
+        }
+        // Only on a disagreement, recheck the approved overview once.
+        // The later provider balance is authoritative even if it still differs.
+        if (scope === 'positions') {
+          const mismatches = result.accounts.filter(a => reconcilePositions(a,true) === false);
+          if (mismatches.length) {
+            await visit(state.address);
+            const fresh = await readDashboard(page,state.address,state.key,undefined,'accounts');
+            if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
+              throw new Blocked('inventory_changed');
+            }
+            for (const account of mismatches) {
+              const latest = fresh.accounts.find(a => a.alias === account.alias);
+              account.balanceChanged = latest.balance.amount !== account.balance.amount;
+              account.balance = latest.balance;
+              account.valuation_time = latest.valuation_time;
+              account.rechecked = true;
+            }
+          }
+        }
+        for (const account of result.accounts) {
+          for (const name of ['cash','net_deposits','positions','activity']) {
+            if (account[name]) account.coverage[name] = Array.isArray(account[name]) ? 'visible_rows_only' : 'visible';
+          }
+          if (scope === 'snapshot') account.positions_reconciled = reconcilePositions(account);
+        }
+        return result;
+      } finally {
+        if (rejected) throw new Blocked(rejected);
+      }
+    });
+  });
+}

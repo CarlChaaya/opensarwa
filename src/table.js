@@ -1,0 +1,63 @@
+const label = s => s.replaceAll('_',' ').replace(/^./,c => c.toUpperCase());
+const display = value => {
+  if (value == null) return 'unknown';
+  if (typeof value === 'object') return value.amount + ' ' + value.currency;
+  return String(value);
+};
+
+function grid(rows) {
+  const widths = rows[0].map((_,i) => Math.max(...rows.map(row => row[i].length)));
+  return rows.map(row => row.map((v,i) => v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
+}
+
+function records(rows) {
+  if (!rows) return 'Data unavailable';
+  if (!rows.length) return 'No entries';
+  const keys = [...new Set(rows.flatMap(Object.keys))];
+  return grid([keys.map(label), ...rows.map(row => keys.map(key => display(row[key])))]);
+}
+
+function details(item) {
+  const values = Object.entries(item).filter(([,v]) => !v || typeof v !== 'object' || 'amount' in v);
+  const lines = values.map(([key,v]) => [label(key),display(v)]);
+  if (item.quotes) for (const [name,price] of Object.entries(item.quotes)) lines.push([name,display(price)]);
+  return grid(lines);
+}
+
+export function table(data) {
+  if (data.source === 'paper') {
+    const entries = data.orders ?? data.positions ?? data.activity ?? data.history;
+    const body = entries ? records(entries) : details(data.order ?? data.account ?? data.accounts?.[0] ?? data);
+    return 'Paper trading · tick ' + data.tick + '\n' + body;
+  }
+  const lines = [];
+  if (data.account) {
+    lines.push(details(data.account));
+    if (data.home_earnings_reconciled === false) lines.push('Earnings withheld because the Home amounts did not reconcile.');
+  } else if (data.scope === 'visible_accounts_only') {
+    lines.push(grid([['Account ID','Type','Ownership','Balance','Valuation date'],
+      ...data.accounts.map(a => [a.id,a.variant ?? a.type,a.ownership,display(a.balance),display(a.valuation_time)])]));
+    if (data.overall_balance) lines.push('Dashboard balance  ' + display(data.overall_balance));
+  } else {
+    for (const a of data.accounts) {
+      lines.push('Account ' + a.id + ' · ' + a.source);
+      if ('positions' in a) {
+        if (a.positions_reconciled === false) {
+          lines.push('Review required. Visible holdings and cash differ from the dashboard balance. Do not total them.');
+          if (a.reconciliation === 'balance_changed') lines.push('The balance changed during this read.');
+        }
+        if (a.reconciliation === 'matched_after_refresh') lines.push('Reconciled after a second overview check.');
+        lines.push('Cash ' + display(a.cash) + ' · Balance ' + display(a.balance) +
+          ' · Reconciled ' + display(a.positions_reconciled) + ' · Valuation ' + display(a.valuation_time));
+        lines.push(records(a.positions));
+      } else {
+        lines.push(records(a.activity));
+        const c = a.coverage;
+        lines.push('Incomplete history · Unsupported ' + display(c.unsupported) +
+          ' · Ambiguous ' + display(c.ambiguous) + (c.truncated ? ' · Limit reached' : ''));
+      }
+    }
+  }
+  lines.push(data.source === 'demo' ? 'Synthetic example. No account access.' : 'Visible data only. Retrieved ' + data.retrieved_at);
+  return lines.join('\n');
+}

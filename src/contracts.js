@@ -1,0 +1,49 @@
+import { z } from 'zod';
+import { Blocked } from './values.js';
+import { explanations, run } from './errors.js';
+
+export const input = shape => z.strictObject(shape, { error: 'Unexpected arguments. Check the tool schema.' });
+export const id = z.string().regex(/^[a-f0-9]{16}$/);
+export const decimal = z.string().regex(/^-?\d+(?:\.\d+)?$/);
+export const money = z.strictObject({ amount:decimal, currency:z.enum(['USD','AED']) });
+export const visibility = z.enum(['visible','unknown']);
+export const valuationTime = z.union([z.iso.date(),z.iso.datetime({offset:true})]).nullable();
+
+const failure = z.strictObject({
+  reason:z.enum(Object.keys(explanations)),
+  message:z.string().refine(s => Object.values(explanations).includes(s))
+});
+
+// A top-level object lets the MCP SDK advertise an output schema, including
+// the structured error case validated by clients even when isError is true.
+export function operation({command, name, description, params = input({}), data, execute, partial = true}) {
+  const success = partial ? 'partial' : 'ok';
+  const output = z.strictObject({
+    schema_version:z.literal(1),
+    status:z.enum([success, 'blocked']),
+    data:data.nullable(),
+    error:failure.nullable()
+  }).refine(r => r.status === 'blocked'
+    ? r.error !== null && r.data === null
+    : r.error === null && r.data !== null).meta({
+      oneOf:[
+        {properties:{status:{const:success},data:{type:'object'},error:{type:'null'}}},
+        {properties:{status:{const:'blocked'},data:{type:'null'},error:{type:'object'}}}
+      ]
+    });
+  async function call(args = {}) {
+    const result = await run(async () => {
+      const parsed = params.safeParse(args);
+      if (!parsed.success) throw new Blocked('invalid_arguments');
+      const checked = output.safeParse({
+        schema_version:1, status:success, data:await execute(parsed.data), error:null
+      });
+      if (!checked.success) throw new Blocked('invalid_result');
+      return checked.data;
+    });
+    if (result.status !== 'blocked') return result;
+    const {reason, message} = result;
+    return output.parse({schema_version:1, status:'blocked', data:null, error:{reason, message}});
+  }
+  return {command, name, description, params, output, call};
+}

@@ -1,0 +1,25 @@
+# Security and privacy
+
+## Trust boundary
+
+OpenSarwa is an independent local connector. Access begins disconnected. An owner's approval cannot grant provider permission. Check the agreements applicable to your accounts, automated access, stored sessions, data use and intended host. Keep access disabled if permission is unclear.
+
+The browser has the full rights of the signed-in account. The connector restricts its automated behavior to visible reads. A website can still load resources, make background requests or follow a redirect before the connector rejects it. A dedicated profile and MCP read-only annotations cannot enforce provider-side restrictions.
+
+Use a private OS account on a computer you control. Enter sign-in details and verification codes only in the dedicated browser on Sarwa's site. Never paste credentials, session material or codes into an assistant. The interactive review browser has normal account rights. Sign-in, review and disconnect are local operator commands.
+
+## Storage and revocation
+
+The private directory `~/.opensarwa` contains an approval, inventory fingerprint, alias key, operation lock and a dedicated Chromium profile. Chromium can retain session material and site caches. Reauthorization stages a fresh profile in the inactive slot (`browser` or `browser-next`). A successful approval atomically changes the active slot. A cancelled replacement discards the staged profile. A process interruption can leave an inactive slot until cleanup.
+
+Keep the directory outside backups, synchronization, project files and logs. Stop using the connector and run `opensarwa disconnect` when access should end. Local disconnect removes both slots, including interrupted setup state. Sign out or revoke the session with the provider separately.
+
+CLI output and MCP results can contain private financial data. Use an approved host, restrict the available tools and disable logging of results. The reader keeps no balance history, traces, screenshots or page dumps. It never takes a custom URL or selector. Errors use fixed descriptions. The host and terminal can independently record what they receive.
+
+The paper broker uses synthetic data and the separate `~/.opensarwa-paper` directory. Persistent simulations record validated paper commands, including caller-supplied order IDs. Use synthetic IDs. Never put private identifiers, personal holdings or authentication information into a simulation. No simulation command can reach a trading provider.
+
+## Reporting and development
+
+Keep real statements, screenshots, private account data, logs, browser storage, cookies and traces out of issues, source control, tests and support requests. [Report a vulnerability privately](https://github.com/CarlChaaya/opensarwa/security/advisories/new) with a minimal synthetic reproduction and the affected version.
+
+Tests must use disposable homes and synthetic offline pages. Verify the complete inventory before returning financial data. Treat page text as untrusted input. Stop on unexpected addresses, challenges, ambiguous identity or a failed balance check. Do not implement private API discovery or authentication bypasses.

@@ -1,0 +1,94 @@
+// Preloaded only by tests. No production fixture switches or custom URLs.
+import assert from 'node:assert/strict';
+import { appendFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { chromium } from 'playwright';
+import { loginURL } from '../src/dashboard.js';
+import { account, dashboard, section } from './fixtures.js';
+
+const home = process.env.HOME;
+assert.match(basename(home), /^opensarwa-test-/);
+const launch = chromium.launchPersistentContext.bind(chromium);
+chromium.launchPersistentContext = async (profile, options) => {
+  assert.ok(['browser','browser-next'].some(slot => profile === join(home, '.opensarwa', slot)));
+  if (process.env.TEST_PAGE === 'startup') throw new Error('PRIVATE startup');
+  if (process.env.TEST_STALL) {
+    appendFileSync(process.env.TEST_STALL, 'locked');
+    await new Promise(resolve => setTimeout(resolve, 12_000));
+  }
+  const context = await launch(profile, {
+    headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false
+  });
+  const address = new URL('/dashboard', loginURL).href;
+  if (process.env.TEST_PAGE === 'timeout') {
+    context.pages()[0].goto = async () => { throw Object.assign(new Error('PRIVATE timeout'),{name:'TimeoutError'}); };
+  }
+  if (options.headless && process.env.TEST_LOG) {
+    context.on('request', request => appendFileSync(process.env.TEST_LOG, new URL(request.url()).pathname + '\n'));
+    await context.exposeBinding('unexpectedClick', () => appendFileSync(process.env.TEST_LOG, 'click\n'));
+    await context.addInitScript(() => addEventListener('click', () => window.unexpectedClick(), true));
+  }
+  if (process.env.TEST_NO_DETAILS) await context.addInitScript(() => {
+    Object.defineProperty(HTMLTableElement.prototype, 'rows', {get(){throw Error('PRIVATE table read');}});
+  });
+  let overviews = 0;
+  await context.route('**/*', route => {
+    const url = route.request().url();
+    if (['cards','overview'].includes(process.env.TEST_PAGE)) {
+      const home = '/home?initial=false';
+      const path = new URL(url).pathname;
+      const origin = new URL(loginURL).origin;
+      if (!options.headless && url !== loginURL) return route.abort();
+      if (options.headless && ![home, '/trade', '/trade/transactions'].some(dest => url === origin + dest)) return route.abort();
+      const views = {
+        '/home': '<div><span>Overall balance</span><span>$51.00</span><span>Earnings</span><span>$1.00</span><span>Returns</span></div>' +
+          '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>',
+        '/trade': '<section aria-label="Your Holdings"><button>Total Cash: 1.00 USD</button>' +
+          '<span>All Assets Equities Crypto Options Name Current Price Position Returns All 1D</span>' +
+          '<button>XYZ 2 $25.00 $50.00 $1.00 (2%)</button></section>',
+        '/trade/transactions': '<div><div>Time</div><div>Activity Type</div><div>Price</div><div>Amount</div><div>Total Cost/Credit</div></div>' +
+          '<button><span>4/1/25 12:00</span><span>Buy XYZ</span><span>$25.00</span><span>2 shares</span><span>-$50.00</span></button>'
+      };
+      const timing = process.env.TEST_TIMING;
+      if (path === '/home') overviews++;
+      if (timing === 'late') {
+        views['/trade'] = views['/trade'].replace('1.00 USD','2.00 USD') +
+          '<script>setTimeout(()=>document.querySelector("button").textContent="Total Cash: 1.00 USD",140)</script>';
+      }
+      if (['updated','mismatch','changed'].includes(timing)) {
+        views['/trade'] = views['/trade'].replace('1.00 USD','2.00 USD');
+        if (overviews > 1 && timing === 'updated') views['/home'] = views['/home'].replaceAll('$51.00','$52.00');
+        if (overviews > 1 && timing === 'changed') views['/home'] = views['/home'].replace('Sarwa Trade','Sarwa Save');
+      }
+      if (process.env.TEST_PAGE === 'overview') {
+        views['/home'] = views['/home'].replace('$51.00', process.env.TEST_MISMATCH ? '$62.00' : '$61.00') +
+          '<button onclick="location.reload()"><h3>PRIVATE</h3> Risk 3/7 Account Balance Earnings $10.00 0% $0.00</button>';
+      }
+      views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
+      return route.fulfill({ contentType:'text/html', body:views[path] });
+    }
+    if (url !== (options.headless ? address : loginURL)) return route.abort();
+    let body = dashboard(process.env.TEST_AMOUNT);
+    if (process.env.TEST_PAGE === 'cash') body = body.replace('</dl>',
+      '<dt>Cash</dt><dd>USD 30.00</dd><dt>Unsettled funds</dt><dd>USD 8.00</dd>' +
+      '<dt>Buying power</dt><dd>USD 12.00</dd><dt>Available to withdraw</dt><dd>USD 10.00</dd></dl>');
+    if (process.env.TEST_PAGE === 'language') body = body.replace('<html>','<html lang="ar">');
+    if (process.env.TEST_PAGE === 'mixed') {
+      body = body.replace(/<tr><td>Dividend.*?<\/tr>/, row => row + row + row.replace('Dividend','PRIVATE'));
+    }
+    if (url === loginURL) body += '<script>history.replaceState(null,"","/dashboard")</script>';
+    if (process.env.TEST_PAGE === 'expired') body = '<h2>Session expired</h2><input type=password>';
+    if (process.env.TEST_PAGE === 'changed') body = section(account('Trade', 'PRIVATE-A', 'USD 9.99')) +
+      (url === loginURL ? '<script>history.replaceState(null,"","/dashboard")</script>' : '');
+    if (process.env.TEST_PAGE === 'redirect') body = '<script>location.href="https://example.invalid/PRIVATE"</script>';
+    if (process.env.TEST_PAGE === 'popup') body = '<script>window.open("https://example.invalid/PRIVATE")</script>' + body;
+    if (process.env.TEST_PAGE === 'reload') body = '<script>if (!window.name) {window.name="once"; location.reload()}</script>' + body;
+    return route.fulfill({ contentType: 'text/html', body, status: Number(process.env.TEST_STATUS ?? 200) });
+  });
+  return context;
+};
+
+if (process.argv[2] === 'login') {
+  process.stdin.isTTY = true;
+  process.stderr.isTTY = true;
+}
