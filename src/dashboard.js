@@ -25,7 +25,10 @@ export function waitForOverview(page, timeout = 600_000) {
 
 // Runs inside the browser. Read only visible inventory labels and table cells.
 // Never follow links, open menus, inspect login fields or collect page HTML.
-function inventory({address, settling, scope, target}) {
+function inventory({address, settling, scope, target, login}) {
+  // The app can route back to Login after polling starts. Stop before
+  // inspecting that document. A transient form on Home may still recover.
+  if (location.href === login) return {error:'auth'};
   if (location.href !== address) return false;
   if (document.readyState==='loading') return settling ? false : {error:'loading'};
   const visible = node => node && !node.closest('[hidden],[aria-hidden="true"]') &&
@@ -205,7 +208,7 @@ export async function readDashboard(page, address, key, timeout = 30_000, scope 
   if (page.url() !== dashboardURL(address)) throw new Blocked('unverified_address');
   let result;
   try {
-    const handle = await page.waitForFunction(inventory, {address, settling:true, scope, target}, { timeout, polling: 250 });
+    const handle = await page.waitForFunction(inventory, {address, login:loginURL, settling:true, scope, target}, { timeout, polling: 250 });
     result = await handle.jsonValue();
     await handle.dispose();
   } catch (error) {

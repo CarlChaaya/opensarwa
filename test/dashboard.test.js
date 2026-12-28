@@ -205,6 +205,23 @@ test('Home waits for a settled session without reading a sign-in form', async ()
   await assert.rejects(readDashboard(page,home,key,300), {message:'sign_in_required'});
 });
 
+test('a redirect to login interrupts Home polling without waiting for the page timeout', async()=>{
+  const home=new URL('/home?initial=false',loginURL).href;
+  await page.goto(home);
+  let timedOut=false;
+  const redirected={
+    url:()=>page.url(),
+    waitForFunction:async(fn,args,opts)=>{
+      // A same-document redirect can happen after the initial URL check.
+      await page.evaluate(url=>history.replaceState(null,'',url),loginURL);
+      try {return await page.waitForFunction(fn,args,{...opts,timeout:1500});}
+      catch(error) {timedOut=error.name==='TimeoutError';throw error;}
+    }
+  };
+  await assert.rejects(readDashboard(redirected,home,key),{message:'sign_in_required'});
+  assert.equal(timedOut,false);
+});
+
 test('a slow Home restoration can finish without a new login or navigation', async () => {
   const home = new URL('/home?initial=false',loginURL).href;
   await page.goto(home);
