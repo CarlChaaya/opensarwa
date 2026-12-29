@@ -488,6 +488,18 @@ async function fixture(context,options) {
           'document.querySelector("#home").onclick=()=>{history.pushState(null,"","/home");document.body.innerHTML='+
           JSON.stringify(next)+'}}</script>';
       }
+      if (process.env.TEST_TRADE_NAV==='remember') {
+        // Trade reopens its last section until the whole app is reloaded.
+        const menu='<nav><button>Home</button><button>Trade</button><button>Transactions</button></nav>';
+        const pages={
+          Home:['/home',views['/home'].replaceAll('$51.00','$53.00')+'<nav><button>Home</button><button>Trade</button></nav>'],
+          Trade:['/trade',menu+views['/trade']],Transactions:['/trade/transactions',menu+views['/trade/transactions']]
+        };
+        views['/home']+='<nav><button>Home</button><button>Trade</button></nav><script>'+
+          'const pages='+JSON.stringify(pages)+';let last="Trade";document.addEventListener("click",event=>{'+
+          'const name=event.target.innerText;if(!pages[name])return;if(name==="Transactions")last=name;'+
+          'const [path,content]=pages[name==="Trade"?last:name];history.pushState(null,"",path);document.body.innerHTML=content;});</script>';
+      }
       if (process.env.TEST_ASSETS && options.headless) {
         for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';
       }

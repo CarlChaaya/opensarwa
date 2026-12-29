@@ -1084,6 +1084,20 @@ test('Cash Breakdown returns only to the preceding Trade document before using i
   } finally {await command(['disconnect']);}
 });
 
+test('a price change after reading activity rechecks holdings although Trade reopens its last section',async()=>{
+  const fixture={TEST_PAGE:'cards',TEST_TRADE_NAV:'remember',TEST_TIMING:'moving'};
+  await command(['login'],fixture);
+  try {
+    const [checked,portfolio]=[await command(['verify','--saved'],fixture),await command(['portfolio','--activity-limit','1'],fixture)];
+    assert.equal(checked.status,'checked');
+    assert.equal(checked.checks[0].positions,'matched_after_refresh');
+    const [a]=portfolio.data.accounts;
+    assert.equal(a.reconciliation,'matched_after_refresh');
+    assert.equal(a.cash.amount,'3.00');
+    assert.equal(a.activity.length,1);
+  } finally {await command(['disconnect']);}
+});
+
 test('Home navigation rechecks Trade in the existing application with the same verified inventory',async()=>{
   const log=join(home,'menu-refresh');
   const fixture={TEST_PAGE:'cards',TEST_TRADE_NAV:'return',TEST_LOG:log};

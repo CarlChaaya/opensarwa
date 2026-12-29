@@ -270,7 +270,8 @@ async function openSection(page,history=false,homeAddress,menuOnly=false) {
     if (!valid) return load();
     await control.click({timeout:3000});
   } finally {await control.dispose();}
-  await page.waitForURL(homeAddress ? /^https:\/\/www\.sarwa\.co\/home(?:\?initial=false)?$/ : url,{timeout:10000,waitUntil:'commit'});
+  await page.waitForURL(homeAddress ? /^https:\/\/www\.sarwa\.co\/home(?:\?initial=false)?$/ : url,{timeout:10000,waitUntil:'commit'})
+    .catch(error=>{ throw error.name==='TimeoutError' ? new Blocked('timeout') : error; });
   return 'menu';
 }
 
@@ -790,7 +791,9 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       if (mismatches.length) {
         checkpoint?.(result,'balance_recheck');
         progress?.('Rechecking balances on Home.');
-        if (home && page.url().startsWith(tradeURL)) await section(false,state.address);
+        // Trade reopens its last section, so after Transactions only a full
+        // reload of Home makes the Trade menu lead to the holdings again.
+        if (home && !history && page.url().startsWith(tradeURL)) await section(false,state.address);
         else await visit(state.address);
         const fresh = await readDashboard(page,home ? dashboardURL(page.url()) : state.address,state.key,undefined,'accounts');
         if (inventory(fresh) !== state.inventory || fresh.inventory.home_balance_reconciled !== true) {
