@@ -20,10 +20,10 @@ OpenSarwa is independent of Sarwa. It runs on your computer and uses the English
 
 **1. Install OpenSarwa.** On macOS or Linux, install [Node.js LTS](https://nodejs.org/en/download) version 22.12 or newer. Open Terminal. On a Mac, press **⌘ Space** and type **Terminal**.
 
-Paste this command and press Return to install [OpenSarwa 0.4.0-rc.17](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.17) from GitHub.
+Paste this command and press Return to install [OpenSarwa 0.4.0-rc.18](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.18) from GitHub.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.17/opensarwa-0.4.0-rc.17.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.18/opensarwa-0.4.0-rc.18.tgz
 ```
 
 Run `opensarwa demo` to try fictional accounts without signing in. If you’re upgrading, check `opensarwa --version` and skip to [step 3](#check-balances) while your saved login is valid.
@@ -31,10 +31,10 @@ Run `opensarwa demo` to try fictional accounts without signing in. If you’re u
 <details>
 <summary>Already downloaded the file?</summary>
 
-If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.17) includes checksums and build verification instructions.
+If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.18) includes checksums and build verification instructions.
 
 ```sh
-npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.17.tgz
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.18.tgz
 ```
 
 </details>
@@ -489,7 +489,7 @@ To uninstall, disconnect first, remove agent settings, then run `npm uninstall -
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.17/opensarwa-0.4.0-rc.17.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.18/opensarwa-0.4.0-rc.18.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -611,7 +611,7 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.17.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-rc.18.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 
