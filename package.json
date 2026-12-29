@@ -8,7 +8,7 @@
   "keywords": ["sarwa", "mcp", "cli", "portfolio", "paper-trading"],
   "type": "module",
   "exports": "./src/index.js",
-  "files": ["src/", "SECURITY.md"],
+  "files": ["src/", "guides/", "SECURITY.md"],
   "bin": {
     "opensarwa": "src/cli.js"
   },

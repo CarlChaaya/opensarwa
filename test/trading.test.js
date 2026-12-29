@@ -343,7 +343,7 @@ test('scripted command input, approval flags and non-interactive SDK calls canno
 
 test('source docs and help distinguish local supervised access from the published read client',async t=>{
   const {run}=fixture(t);
-  const readme=readFileSync('README.md','utf8');
+  const readme=['README.md','guides/trading.md','guides/reference.md'].map(f=>readFileSync(f,'utf8')).join('\n');
   for (const op of ['preview','submit','get','cancel']) {
     assert.ok(readme.includes('trade '+op));
     const {result}=await run(['trade',op,'--schema']);

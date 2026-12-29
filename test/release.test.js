@@ -14,19 +14,35 @@ test('offline package contains only distribution files and runs outside the sour
   ],options));
   const files = report.files.map(f => f.path);
   assert.equal(report.name,'opensarwa');
-  for (const name of ['README.md','LICENSE','SECURITY.md','src/index.js','src/cli.js','src/confirm.swift','src/execution.js','src/ticket.js']) {
+  for (const name of ['README.md','LICENSE','SECURITY.md','guides/trading.md','guides/reference.md','guides/troubleshooting.md','src/index.js','src/cli.js','src/confirm.swift','src/execution.js','src/ticket.js']) {
     assert.ok(files.includes(name),name);
   }
   for (const file of files) {
-    assert.match(file,/^(?:package\.json|README\.md|LICENSE|SECURITY\.md|src\/(?:[a-z-]+\.js|confirm\.swift))$/);
+    assert.match(file,/^(?:package\.json|README\.md|LICENSE|SECURITY\.md|guides\/[a-z]+\.md|src\/(?:[a-z-]+\.js|confirm\.swift))$/);
   }
   execFileSync('tar',['-xzf',join(home,report.filename),'-C',home],options);
   const root = join(home,'package');
   const pkg = JSON.parse(readFileSync(join(root,'package.json'),'utf8'));
   assert.equal(pkg.private,true);
-  const readme = readFileSync(join(root,'README.md'),'utf8');
+  const front = readFileSync(join(root,'README.md'),'utf8');
+  const guides = Object.fromEntries(files.filter(f => f.endsWith('.md')).map(f => [f,readFileSync(join(root,f),'utf8')]));
+  const readme = Object.entries(guides).filter(([f]) => f !== 'SECURITY.md').map(([,text]) => text).join('\n');
+  // The front page stays short, and every link between guides leads somewhere.
+  assert.ok(front.split('\n').length < 250);
+  const slug = h => h.toLowerCase().replace(/[^\w\s-]/g,'').trim().replace(/\s/g,'-');
+  const anchors = text => [...text.matchAll(/^#{1,6} (.+)$/gm)].map(([,h]) => slug(h));
+  for (const [file,text] of Object.entries(guides)) {
+    for (const [,link] of text.matchAll(/(?:\]\(|href=")([^)"\s]+)/g)) {
+      if (/^https?:/.test(link)) continue;
+      const [path,anchor] = link.split('#');
+      const target = path ? join(file,'..',path) : file;
+      assert.ok(existsSync(target.startsWith('assets/') ? target : join(root,target)),file+' links to '+link);
+      if (anchor) assert.ok(anchors(guides[target]).includes(anchor),file+' links to '+link);
+    }
+  }
+  for (const guide of ['guides/trading.md','guides/reference.md','guides/troubleshooting.md','SECURITY.md']) assert.ok(front.includes(']('+guide+')'));
   assert.ok(readme.includes('Give your AI agent access to Sarwa'));
-  const quickStart = readme.split('## Connect your agent')[0];
+  const quickStart = front.split('## Connect your agent')[0];
   const published = pkg.version;
   const publishedFile = 'opensarwa-'+published+'.tgz';
   const url = 'https://github.com/CarlChaaya/opensarwa/releases/download/v'+published+'/'+publishedFile;
@@ -56,7 +72,7 @@ test('offline package contains only distribution files and runs outside the sour
     assert.doesNotMatch(guide,/A sell requires a verified available share count/);
   }
   assert.ok(readme.includes('opensarwa trade preview SYMBOL --side sell --qty '));
-  const direct=readme.split('## Direct live trading')[1]?.split('## Paper trading')[0];
+  const direct=guides['guides/trading.md'].split('## Direct live trading')[1]?.split('## Paper trading')[0];
   assert.ok(direct,'Give direct live orders their own opt-in instructions.');
   assert.doesNotMatch(quickStart,/opensarwa (?:login --live|live (?:submit|cancel))|config \w+ --live/);
   for (const guide of [direct,security]) {
@@ -85,7 +101,7 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(readme.includes('npm run benchmark'));
   assert.ok(pkg.scripts.benchmark);
   assert.doesNotMatch(readme,/reuse one validated response/);
-  const trading=readme.split('## Supervised trading')[1].split('## Direct live trading')[0];
+  const trading=guides['guides/trading.md'].split('## Supervised trading')[1].split('## Direct live trading')[0];
   assert.ok(trading.includes('opensarwa trade submit SYMBOL'));
   const submission=trading.split('\n').find(line=>line.startsWith('opensarwa trade submit SYMBOL'));
   const sameTicket=submission.replace('trade submit','trade preview').split(' --client-order-id')[0];
@@ -101,11 +117,11 @@ test('offline package contains only distribution files and runs outside the sour
   assert.equal(quickStart.split('\n').find(line => line.startsWith('npm install ')),
     'npm install --global --ignore-scripts '+url);
   assert.ok(readme.includes('npm install --ignore-scripts '+url));
-  assert.ok(quickStart.includes('npm install --global --ignore-scripts ~/Downloads/'+publishedFile));
+  assert.ok(readme.includes('npm install --global --ignore-scripts ~/Downloads/'+publishedFile));
   assert.match(quickStart,/^opensarwa login$/m);
   assert.match(quickStart,/^opensarwa accounts list$/m);
   assert.doesNotMatch(quickStart,/browser install|--confirm-permission/);
-  for (const app of ['claude','codex','vscode','cursor']) assert.ok(readme.includes('opensarwa config '+app+' --balances'));
+  for (const app of ['claude','codex','vscode','cursor']) assert.ok(front.includes('opensarwa config '+app+' --read'));
   assert.doesNotMatch(readme, /docs\/API\.md|sarwa-live|\/Users\//);
   assert.equal(pkg.version,report.version);
   assert.equal(pkg.license,'MIT');
