@@ -107,6 +107,19 @@ Open [Settings → Developer → Edit Config](https://modelcontextprotocol.io/do
 </details>
 
 <details>
+<summary><b>Claude Code</b></summary>
+
+This command adds the server directly.
+
+```sh
+claude mcp add --scope user opensarwa-balances -- opensarwa mcp --tools sarwa_list_accounts
+```
+
+For holdings, cash and activity too, use `claude mcp add --scope user opensarwa-read -- opensarwa mcp` instead.
+
+</details>
+
+<details>
 <summary><b>Codex</b></summary>
 
 ```sh
@@ -258,6 +271,14 @@ Nothing is prefilled. Check the account, symbol, side, size, price and fees in S
 
 Use `trade` to review each submission and cancellation yourself. Enabling direct live trading separately never removes these prompts from `trade` commands.
 
+### Get a price
+
+```sh
+opensarwa trade quote SYMBOL
+```
+
+This reads the USD price on the Sarwa ticket and whether the market is open, when shown. It enters no order. The price may be delayed and is not a guaranteed fill price.
+
 ### Preview an order
 
 Use your saved login and one approved USD Trade account. A preview checks the ticket without submitting an order.
@@ -340,6 +361,8 @@ opensarwa trade get --account ACCOUNT_ID --id SARWA_ORDER_ID
 opensarwa trade cancel --account ACCOUNT_ID --id SARWA_ORDER_ID
 ```
 
+If OpenSarwa saved a confirmed receipt for the order, you can use `--client-order-id UNIQUE_ID` in place of `--id`. It cancels only if the order in Sarwa still matches the recorded terms.
+
 Cancellation requires its own confirmation. A pending cancellation can still fill. Verify the final status in [Sarwa Orders](https://help.sarwa.co/hc/en-us/articles/4410508346385-How-do-I-cancel-a-pending-order). Unknown views or missing fields stop the operation. OpenSarwa never falls back to a market order or automatically cancels and replaces an order.
 
 **Agents on macOS** can use `opensarwa config codex --trade` or the equivalent for Claude, Cursor or VS Code. This creates settings for the separate `mcp --trade` server. It requests local approval in a Mac dialog for every submission and cancellation. Swift command line tools are required. The default, balances, read and paper servers have no real order submission tools.
@@ -382,7 +405,7 @@ opensarwa live list
 opensarwa live get --client-order-id UNIQUE_ID
 ```
 
-**A cancellation request also goes out without a prompt.** Use `opensarwa live cancel --id ORDER_ID` only with the exact broker ID you intend to cancel. An order can fill before cancellation takes effect. Check the final status in Sarwa.
+**A cancellation request also goes out without a prompt.** Use `opensarwa live cancel --id ORDER_ID` only with the exact broker ID you intend to cancel, or use `--client-order-id UNIQUE_ID` for an order with a confirmed local receipt. An order can fill before cancellation takes effect. Check the final status in Sarwa.
 
 </details>
 
@@ -447,7 +470,8 @@ The CLI and paper MCP server share a journal in `~/.opensarwa-paper`. Only use s
 | `live_access_required` | Direct access is off for this login. Use [supervised trading](#supervised-trading) for per-order confirmation or review [direct access](#direct-live-trading) privately. |
 | `browser_unavailable` | Run `opensarwa browser install`, then `opensarwa doctor`. Linux may also require [Playwright system libraries](https://playwright.dev/docs/browsers#install-system-dependencies). |
 | macOS displays “Keychain Not Found” | Choose **Cancel**. Do not reset your Keychain. A saved sign-in needs a working macOS credential store. For a check that skips saved credentials, use `opensarwa verify`. |
-| `busy` | Wait for the other operation to finish and close any review window. |
+| `busy` | This request was not started. Wait for the other operation to finish and close any review window. |
+| `request_cancelled` | Your app cancelled or stopped waiting before an order was sent. No order was placed. |
 | `login_timeout` | Check whether the Sarwa sign-in page opened. If Chromium is waiting for a system prompt, follow the Keychain guidance above. |
 | `rate_limited` or `timeout` | Pause requests and check connectivity. Avoid automatic retries. |
 | `inventory_changed` or `duplicate_account` | Check for renamed, added or indistinguishable accounts. Use `opensarwa login --renew` only after verifying the list and ownership. |
@@ -503,11 +527,28 @@ Use `createTradingClient()` or `mcp --trade` for supervised orders. For [direct 
 
 | CLI | Node.js | MCP |
 | --- | --- | --- |
+| `trade quote` | `getQuote({symbol})` | `sarwa_get_quote` |
 | `trade preview` | `previewOrder(order)` | `sarwa_preview_order` |
 | `trade submit` | `submitOrder(order)` | `sarwa_submit_order` |
 | `trade list` | `listOrders({account})` | `sarwa_list_orders` |
 | `trade get` | `getOrder({account, client_order_id})` or `getOrder({account, id})` | `sarwa_get_order` |
-| `trade cancel` | `cancelOrder({account, id})` | `sarwa_cancel_order` |
+| `trade cancel` | `cancelOrder({account, client_order_id})` or `cancelOrder({account, id})` | `sarwa_cancel_order` |
+
+**Coming from the Alpaca CLI?** The flow is similar, but OpenSarwa works through the Sarwa website instead of a broker API.
+
+| Task | OpenSarwa |
+| --- | --- |
+| Account and buying power | `accounts list`, `cash` |
+| Positions | `positions list` |
+| Account activity | `activities list` (recent rows only) |
+| Latest price, market open or closed | `trade quote SYMBOL` |
+| Market order by dollars or shares | `trade submit` or `live submit` |
+| Order status, by broker or client order ID | `trade get` |
+| Open orders | `trade list` (visible pending orders only) |
+| Cancel an order | `trade cancel` |
+| Practice account | `paper` (simulated symbols only) |
+| Limit order | Only on ticket layouts with a separate review screen |
+| Stop orders, options, crypto, replacing a real order, price history, streaming | Not supported |
 
 A true `capabilities.trading` indicates that the account supports a trading request in the selected client. It does not establish permission, tradability or broker acceptance. Default read clients cannot submit orders.
 
@@ -518,6 +559,12 @@ The read MCP server and `createClient()` can keep up to eight validated answers 
 - `data.freshness.cached` indicates reuse. `age_ms` is the age of a reused result, zero on a new read. `retrieved_at` stays unchanged on a cache hit. `valuation_time` is the provider's timestamp when shown.
 - Use `refresh: true` in Node.js or MCP, or `--refresh` in the CLI, for a new read. A refresh clears all cached answers for the client. Failed refreshes never fall back to a previous result. Unreconciled holdings always trigger another read.
 - During a burst, one browser handles requests in order. Disconnect or a new login can reclaim an idle session. An active operation may return `busy` to a second process.
+
+**Scripts and agents with a shell.** Piped commands print one JSON object. Exit code 1 means `status` is `blocked` or a check was `incomplete`. Every blocked result has `error.reason`, a stable code, and `error.message`, the next step. For `invalid_arguments`, `error.fields` lists the parameters to correct when they can be identified. `opensarwa accounts list --schema` prints a contract without signing in, and every operation supports the same flag.
+
+**Parallel calls.** Reads made through one client or MCP server wait for each other. Separate dashboard commands do not, so run them one at a time or use a single `portfolio` read. A real order or cancellation never waits in line. If another request is running it returns `busy` and nothing is sent.
+
+**Cancelled calls.** If an MCP client cancels, times out or disconnects before an order is sent, OpenSarwa does not send it. If the order was already sent, OpenSarwa tries to record the receipt. Check with `sarwa_get_order` and the same `client_order_id` before doing anything else. Allow at least two minutes per tool call in your client, since a slow dashboard can take longer than a typical 60-second limit.
 
 Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs persist within an approval and rotate on reauthorization. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
 

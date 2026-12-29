@@ -213,6 +213,46 @@ function inspect({step,order,original,diagnose=false}) {
         while (panel && !(panel.contains(modeButton) && panel.contains(submit) && (!group || panel.contains(group)))) panel=panel.parentElement;
         return panel && root.contains(panel) ? panel : null;
       }
+      // Visible ticket text only, so quotes elsewhere on the page never count.
+      // An unsupported account, currency or conflicting status returns null.
+      function readPanel(panel) {
+        const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
+        const tokens=[];
+        while (walker.nextNode()) {
+          const el=walker.currentNode.parentElement;
+          if (!visible(el) || el.closest('button,[role=button],script,style,textarea')) continue;
+          const value=walker.currentNode.data.trim().replace(/\s+/g,' ');
+          if (value) tokens.push(value);
+        }
+        const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
+        if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i.test(labels)) return null;
+        const states=tokens.filter(t=>/^Market (Open|Closed)$/i.test(t));
+        if (states.length>1) return null;
+        const market_status=states[0]?.split(' ')[1].toLowerCase();
+        function amount(label,usd=true) {
+          const key=' '+label.toLowerCase()+' ';
+          const i=labels.indexOf(key);
+          if (i<0 || i!==labels.lastIndexOf(key)) return null;
+          const s=labels.slice(i+key.length).split(' ',1)[0];
+          const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,9})?)$/).exec(s);
+          if (!m || s.length>28) return null;
+          const n=m[1].replaceAll(',','');
+          return usd ? {amount:n,currency:'USD'} : n;
+        }
+        return {tokens,labels,amount,market_status};
+      }
+      // A quote needs no side or size. Read the ticket exactly as it opened.
+      if (step==='quote') {
+        if (fields[0].value && !/^0(?:\.0+)?$/.test(fields[0].value)) return invalid;
+        const submit=match(ticketActions());
+        const panel=submit && !submit.error && ticketPanel(submit);
+        if (!panel) return submit?.error ? invalid : false;
+        const shown=readPanel(panel);
+        if (!shown) return invalid;
+        const price=shown.amount(symbol+' price');
+        if (!price || !/[1-9]/.test(price.amount)) return false;
+        return {quote:{price,...(shown.market_status && {market_status:shown.market_status})}};
+      }
       // The web ticket also uses a segmented pair of ordinary buttons. Match
       // the complete zero-value form, never an isolated Buy or Sell control.
       function emptyChecks(panel,submit,pair,currentVerb) {
@@ -312,29 +352,9 @@ function inspect({step,order,original,diagnose=false}) {
           submit[0].form || submit[0].closest('a,form') || fields[0].disabled || fields[0].readOnly ||
           find(panel,'input,select,textarea,[contenteditable=true]').length!==1 ||
           find(root,'[aria-label*="switch account" i],[aria-label*="select account" i]').length) return invalid;
-      const walker=document.createTreeWalker(panel,NodeFilter.SHOW_TEXT);
-      const tokens=[];
-      while (walker.nextNode()) {
-        const el=walker.currentNode.parentElement;
-        if (!visible(el) || el.closest('button,[role=button],script,style,textarea')) continue;
-        const value=walker.currentNode.data.trim().replace(/\s+/g,' ');
-        if (value) tokens.push(value);
-      }
-      const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
-      if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i.test(labels)) return invalid;
-      const states=tokens.filter(t=>/^Market (Open|Closed)$/i.test(t));
-      if (states.length>1) return invalid;
-      const market_status=states[0]?.split(' ')[1].toLowerCase();
-      function amount(label,usd=true) {
-        const key=' '+label.toLowerCase()+' ';
-        const i=labels.indexOf(key);
-        if (i<0 || i!==labels.lastIndexOf(key)) return null;
-        const s=labels.slice(i+key.length).split(' ',1)[0];
-        const m=(usd ? /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,8})?)$/ : /^(\d+(?:\.\d{1,9})?)$/).exec(s);
-        if (!m || s.length>28) return null;
-        const n=m[1].replaceAll(',','');
-        return usd ? {amount:n,currency:'USD'} : n;
-      }
+      const shown=readPanel(panel);
+      if (!shown) return invalid;
+      const {tokens,labels,amount,market_status}=shown;
       const price=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
       const estimates=labels.match(/\bestimated (?:traded )?value\b/g) ?? [];
       if (estimates.length>1) return invalid;
@@ -580,6 +600,14 @@ export async function reviewTicket(page, order, previewOnly=false) {
     } else {
       await act('search',order.symbol);
       await act('instrument');
+      if (order.quote) {
+        const view=await wait('quote');
+        try {
+          const {quote}=await view.jsonValue();
+          if (!quote) throw new Blocked('order_unverified');
+          return quote;
+        } finally {await view.dispose();}
+      }
       if (await act('side')==='inline') {
         if (previewOnly && order.compatibility) {
           const report=await page.evaluate(inspect,{step:'layout',order});
@@ -652,7 +680,8 @@ export async function reviewTicket(page, order, previewOnly=false) {
     }
     const errors={search:'trade_search_unavailable',instrument:'trade_asset_unverified',
       side:'trade_ticket_unavailable',inlineSide:'trade_side_unverified',inlineChoice:'trade_units_unverified',
-      inlineMode:'trade_units_unverified',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified'};
+      inlineMode:'trade_units_unverified',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified',
+      quote:'trade_price_unverified'};
     throw new Blocked(previewOnly && errors[stage] || 'order_unverified');
   }
 }

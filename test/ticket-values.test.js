@@ -77,3 +77,18 @@ test('conflicting quote labels, malformed units and ambiguous status cannot yiel
     assert.equal(await page.evaluate(()=>!!window.placed),false);
   }
 });
+
+test('a quote reads the untouched ticket and never presses or fills anything',async()=>{
+  const quote={symbol:'XYZ',type:'market',side:'buy',quote:true};
+  for (const [market,status] of [['Market Closed','closed'],['Market Open','open'],['',undefined]]) {
+    await ticket({market});
+    const result=await reviewTicket(page,quote,true);
+    assert.deepEqual(result,{price:{amount:'100.00',currency:'USD'},...(status && {market_status:status})});
+    assert.equal(await page.evaluate(()=>document.querySelector('input').value),'');
+    assert.equal(await page.evaluate(()=>!!window.placed),false);
+  }
+  for (const market of ['Market Open<span>Market Closed</span>','XYZ price $90.00','AED']) {
+    await ticket({market});
+    await assert.rejects(reviewTicket(page,quote,true),{message:'trade_price_unverified'});
+  }
+});

@@ -1,6 +1,6 @@
 const label = s => s.replaceAll('_',' ').replace(/^./,c => c.toUpperCase());
-const display = value => {
-  if (value == null) return 'unknown';
+const display = (value,empty = 'unknown') => {
+  if (value == null) return empty;
   if (typeof value === 'object') return value.amount + ' ' + value.currency;
   return String(value);
 };
@@ -10,16 +10,16 @@ function grid(rows) {
   return rows.map(row => row.map((v,i) => v.padEnd(widths[i])).join('  ').trimEnd()).join('\n');
 }
 
-function records(rows) {
+function records(rows,empty) {
   if (!rows) return 'Data unavailable';
   if (!rows.length) return 'No entries';
   const keys = [...new Set(rows.flatMap(Object.keys))];
-  return grid([keys.map(label), ...rows.map(row => keys.map(key => display(row[key])))]);
+  return grid([keys.map(label), ...rows.map(row => keys.map(key => display(row[key],empty)))]);
 }
 
-function details(item) {
+function details(item,empty) {
   const values = Object.entries(item).filter(([,v]) => !v || typeof v !== 'object' || 'amount' in v);
-  const lines = values.map(([key,v]) => [label(key),display(v)]);
+  const lines = values.map(([key,v]) => [label(key),display(v,empty)]);
   if (item.quotes) for (const [name,price] of Object.entries(item.quotes)) lines.push([name,display(price)]);
   return grid(lines);
 }
@@ -46,6 +46,8 @@ export function table(data) {
   if (data.source==='sarwa_trade') {
     if (data.scope==='pending' && data.orders?.length===0) return 'No pending orders shown. This view excludes order history and recurring orders.';
     if (data.orders) return 'Sarwa Trade · Visible orders only\n'+records(data.orders)+'\nRefresh an order with opensarwa trade get --account '+data.account+' --id ORDER_ID';
+    if (data.price && data.symbol) return data.symbol+'  '+display(data.price)+(data.market_status ? ' · Market '+data.market_status : '')+
+      '\nPrice shown by Sarwa Trade. It may be delayed. Retrieved '+data.retrieved_at;
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
       '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
       (data.order.side==='buy'?'\nEstimated cost including fee  ':'\nEstimated proceeds after fee  ')+display(data.estimated_total)+
@@ -56,7 +58,11 @@ export function table(data) {
       (data.price ? '\nPrice  '+display(data.price) : '')+
       (data.buying_power ? '\nBuying power  '+display(data.buying_power) : '')+
       (data.available_shares ? '\nShares available  '+data.available_shares : '');
-    return 'Sarwa Trade · '+(data.replayed ? 'Saved receipt · Check current status in Orders' : 'Order status')+'\n'+details(data);
+    // An order has shares or dollars, and only a limit order has a limit.
+    // Those gaps are part of the order, not figures that failed to load.
+    const shown=Object.fromEntries(Object.entries(data).filter(([key,v])=>
+      v!==null || !['qty','notional','limit_price'].includes(key)));
+    return 'Sarwa Trade · '+(data.replayed ? 'Saved receipt · Check current status in Orders' : 'Order status')+'\n'+details(shown);
   }
   if (data.status === 'draft') {
     const {symbol,side,type,qty,notional,limit_price} = data.order;
@@ -67,7 +73,7 @@ export function table(data) {
   }
   if (data.source === 'paper') {
     const entries = data.orders ?? data.positions ?? data.activity ?? data.history;
-    const body = entries ? records(entries) : details(data.order ?? data.account ?? data.accounts?.[0] ?? data);
+    const body = entries ? records(entries,'none') : details(data.order ?? data.account ?? data.accounts?.[0] ?? data,'none');
     return 'Paper trading · tick ' + data.tick + '\n' + body;
   }
   const lines = [];

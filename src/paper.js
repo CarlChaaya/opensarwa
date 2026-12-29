@@ -1,10 +1,11 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { input, money, operation } from './contracts.js';
 import { Blocked } from './values.js';
-import { atomicWrite, exists, withLock } from './storage.js';
+import { atomicWrite, createTurns, exists, withLock } from './storage.js';
 import { PaperBook } from './paper-book.js';
 
 const account = z.literal('paper-usd');
@@ -59,6 +60,20 @@ function loadBook(file) {
   } catch { throw new Blocked('invalid_paper_book'); }
 }
 
+const inTurn = createTurns(1000);
+
+// Every command holds the lock for milliseconds. Wait briefly for another
+// process instead of failing parallel CLI calls.
+async function locked(path,task) {
+  for (const deadline = performance.now()+5000;;) {
+    try { return await withLock(path,task); }
+    catch (error) {
+      if (!(error instanceof Blocked) || error.message !== 'busy' || performance.now() >= deadline) throw error;
+      await delay(5+Math.random()*25);
+    }
+  }
+}
+
 function persistent(method,args) {
   const root = join(homedir(),'.opensarwa-paper');
   const file = join(root,'book.json');
@@ -68,7 +83,7 @@ function persistent(method,args) {
     try { mkdirSync(root,{mode:0o700}); }
     catch (error) { if (error.code !== 'EEXIST' || !exists(root,true)) throw error; }
   }
-  return withLock(join(root,'busy'),() => {
+  return locked(join(root,'busy'),() => {
     const {book,events} = loadBook(file);
     const count = book.orders.size;
     const wasCancelled = method === 'cancelOrder' && book.orders.get(args.id)?.status === 'cancelled';
@@ -94,7 +109,7 @@ export function paperOperations(persist = true) {
     const op = operation({
       command,name,params,description,partial:false,
       data:z.strictObject({source:z.literal('paper'),tick,...fields}),
-      execute:args => persist ? persistent(method,args) : evaluate(book,method,args)
+      execute:args => persist ? inTurn(() => persistent(method,args)) : evaluate(book,method,args)
     });
     return {...op,method,write:writes.has(method)};
   });

@@ -22,6 +22,7 @@ const help = `OpenSarwa · Sarwa access for people, scripts and agents
   opensarwa cash               See buying power and withdrawal limits
   opensarwa positions list     Check holdings and reconciliation
   opensarwa activities list    Read recent activity
+  opensarwa trade quote XYZ    See the price Sarwa shows for a stock or ETF
   opensarwa verify --saved     Check access without displaying balances
   opensarwa doctor --trade     Check Trade and Orders, or add a ticker to check an empty ticket
   opensarwa disconnect         Remove the local session
@@ -39,11 +40,12 @@ const guides={
   config:'opensarwa config claude|cursor|codex|vscode [--demo | --balances | --read | --paper | --trade | --live]\nPrint settings to copy into your app. Default is demo. --trade requests local confirmation. --live can place real orders directly after opensarwa login --live.',
   mcp:'opensarwa mcp [--demo | --paper | --trade | --live | --tools NAME,NAME]\nStart a local stdio server. --trade requires local confirmation for each real order. --live uses direct access granted by opensarwa login --live.',
   paper:'opensarwa paper accounts list\nopensarwa paper positions list\nopensarwa paper orders preview | submit | get | list | cancel | replace\nopensarwa paper market step\nSynthetic TEST and FUND quotes only.',
-  trade:`opensarwa trade preview <ticker> --side buy --notional <USD>
+  trade:`opensarwa trade quote <ticker>
+opensarwa trade preview <ticker> --side buy --notional <USD>
 opensarwa trade list --account <account-id>
 opensarwa trade get --account <account-id> (--id <order-id> | --client-order-id <reference>)
 opensarwa trade submit <ticker> --side buy --notional <USD> --account <account-id> --client-order-id <reference>
-opensarwa trade cancel --account <account-id> --id <order-id>
+opensarwa trade cancel --account <account-id> (--id <order-id> | --client-order-id <reference>)
 
 Market is the default. Use --qty for shares and --type limit --limit-price <USD> for a limit.
 Submission and cancellation can move real money. They require local confirmation.
@@ -52,16 +54,19 @@ Never send a second order to resolve an uncertain result.`,
 Enable only on a trusted computer with opensarwa login --live.
 Check access with opensarwa status. Turn it off with opensarwa live disable.
 
+opensarwa live quote <ticker>
 opensarwa live preview <ticker> --side buy --notional <USD>
 opensarwa live list
 opensarwa live get (--id <order-id> | --client-order-id <reference>)
 opensarwa live submit <ticker> --side buy --notional <USD> --client-order-id <reference>
-opensarwa live cancel --id <order-id>
+opensarwa live cancel (--id <order-id> | --client-order-id <reference>)
 
 The authorized Trade account is selected automatically. Add --account <account-id> to verify it.
 For shares use --qty. Market is the default. For a limit add --type limit --limit-price <USD>.
 If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
+  positions:'opensarwa positions list [--account <account-id>]\nVisible holdings and cash, checked against the account balance.',
+  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-100>]\nRecent visible activity. History is incomplete.',
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
   verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',
@@ -112,8 +117,9 @@ async function dispatch(args) {
     if (flags.length === 1 && flags[0] === '--schema') {
       return {input:z.toJSONSchema(op.params,{io:'input'}),output:z.toJSONSchema(op.output)};
     }
-    if (flags.length === 1 && ['--help','-h'].includes(flags[0])) return usage(op,paper);
-    if (['trade preview','trade submit','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
+    if (['--help','-h'].includes(flags.at(-1)) &&
+        (flags.length === 1 || (flags.length === 2 && !flags[0].startsWith('-')))) return usage(op,paper);
+    if (['trade quote','trade preview','trade submit','live quote','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
       flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
     }
     return op.call(parseOptions(op,flags));
@@ -152,7 +158,7 @@ function serverOptions(args) {
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
   if (args.length === 2 && ['--trade','--live'].includes(args[1])) {
     const mode=args[1]==='--live' ? 'live' : 'guided';
-    return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,...tradeOperations(mode)],{trade:true,includeSnapshot:false}];
+    return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,...tradeOperations(mode)],{trade:mode,includeSnapshot:false}];
   }
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
@@ -166,13 +172,16 @@ function serverOptions(args) {
 const liveWarning='Direct real orders enabled without per-order confirmation. Turn off with opensarwa live disable.';
 
 async function main(args) {
-  if (!args.length || (args.length === 1 && ['--help','-h'].includes(args[0]))) return help;
+  if (!args.length || (args.length === 1 && ['help','--help','-h'].includes(args[0]))) return help;
   if (args.length===2 && ['--help','-h'].includes(args[1]) && Object.hasOwn(guides,args[0])) return guides[args[0]];
   if (args.length === 1 && args[0] === '--version') return pkg.version;
   if (args[0] === 'mcp') {
     const config = serverOptions(args);
     try { await (await import('./mcp.js')).serve(...config); }
-    catch { process.exitCode = 1; }
+    catch {
+      console.error('The MCP server could not start. Check the Node.js version and reinstall OpenSarwa.');
+      process.exitCode = 1;
+    }
     return;
   }
   const formatted = args.at(-2) === '--format';
@@ -197,8 +206,13 @@ async function main(args) {
 
 const args = process.argv.slice(2);
 const result = await run(() => main(args));
-if (result?.status === 'blocked') process.exitCode = 1;
+if (result?.status === 'blocked') {
+  process.exitCode = 1;
+  // Setup and syntax failures keep their flat fields. Every failure also has
+  // the error object used by operations, so callers can always read error.reason.
+  result.error ??= {reason:result.reason,message:result.message};
+}
 if (result?.status === 'blocked' && process.stdout.isTTY && args.at(-2) !== '--format') {
-  const error = result.error ?? result;
-  console.error(error.message + ' (' + error.reason + ')');
+  const {reason,message,fields} = result.error;
+  console.error(message + ' (' + reason + ')' + (fields ? '\nCheck: --' + fields.join(', --').replaceAll('_','-') : ''));
 } else if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result));

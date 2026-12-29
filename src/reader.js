@@ -27,7 +27,8 @@ export function createReader() {
   async function serve({read,validate,park,onIdle}) {
     const answers=new Map();
     while (queue.length && !closed) {
-      const {key,refresh,perform,resolve,project} = queue[0];
+      const {key,refresh,perform,resolve,reject,project} = queue[0];
+      let failure;
       validate();
       if (refresh || !key) answers.clear();
       const now=Date.now(), tick=performance.now();
@@ -47,11 +48,16 @@ export function createReader() {
       if (hit) {
         result.data.freshness = {cached:true,age_ms:Math.floor(Math.max(now-hit.retrieved,tick-hit.completed))};
       } else {
-        result = await perform(read);
+        // A wrong account ID belongs to one caller. Any other failure can
+        // affect the session or dashboard, so it ends the whole queue.
+        result = await perform(read).catch(error => {
+          if (!(error instanceof Blocked) || error.message!=='account_not_found') throw error;
+          failure=error;
+        });
         await park();
         validate();
         // Legacy snapshots, failed checks and uncertain totals are always re-read.
-        if (key && result.data.home_earnings_reconciled !== false &&
+        if (key && !failure && result.data.home_earnings_reconciled !== false &&
             result.data.inventory?.home_earnings_reconciled !== false &&
             !result.data.accounts?.some(a => 'positions_reconciled' in a && a.positions_reconciled !== true)) {
           if (result.data.source==='portfolio') answers.clear();
@@ -68,7 +74,8 @@ export function createReader() {
         } else answers.clear();
       }
       queue.shift();
-      resolve(result);
+      if (failure) reject(failure);
+      else resolve(result);
       if (!queue.length && !closed && !await pause(onIdle)) break;
     }
   }

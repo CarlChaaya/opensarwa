@@ -40,6 +40,26 @@ function removeDeadOwner(lock) {
   throw new Blocked('busy');
 }
 
+// Run calls from one process in arrival order instead of letting them collide
+// on the lock. A real order passes wait:false and is refused, never delayed.
+export function createTurns(limit = 32) {
+  let last = Promise.resolve(), pending = 0;
+  return async (task, {wait = true} = {}) => {
+    if (pending >= (wait ? limit : 1)) throw new Blocked('busy');
+    pending++;
+    const previous = last;
+    let done;
+    last = new Promise(resolve => { done = resolve; });
+    try {
+      await previous;
+      return await task();
+    } finally {
+      pending--;
+      done();
+    }
+  };
+}
+
 export async function withLock(lock, task) {
   const owner = process.pid + '-' + randomBytes(16).toString('hex');
   const staged = lock + '-' + owner;

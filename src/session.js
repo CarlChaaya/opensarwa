@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { atomicWrite, exists, privateFile, withLock } from './storage.js';
+import { atomicWrite, createTurns, exists, privateFile, withLock } from './storage.js';
 import { z } from 'zod';
 import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashboard.js';
 import { Blocked, reconcilePositions } from './values.js';
@@ -21,6 +21,9 @@ const marker = join(directory, 'managed-v1');
 const grant = join(directory, 'permission.json');
 const lock = join(directory, 'busy');
 const idle = join(directory, 'idle');
+
+// One-shot reads and trades in this process. A reader client has its own queue.
+const inTurn = createTurns();
 
 // Only an idle owner may be asked to yield. Never retry an operation once
 // started and never take the lock away from a process using its profile.
@@ -446,14 +449,16 @@ export function snapshot() {
 }
 
 export function readAccounts(scope, alias) {
-  return withReader(({read}) => read(scope,alias));
+  return inTurn(() => withReader(({read}) => read(scope,alias)));
 }
 
 // A trade has no cached reads or shared tab. Keep the profile lock from
 // before the duplicate check until any receipt has been recorded.
-export async function withTradeSession(account, task, live=false) {
+export async function withTradeSession(account, task, live=false, {write=false,signal}={}) {
   if (!managed()) throw new Blocked(live?'live_access_required':'permission_required');
-  return exclusive(async () => {
+  // A price can move while other work finishes. Never hold a real order in line.
+  return inTurn(() => exclusive(async () => {
+    if (signal?.aborted) throw new Blocked('request_cancelled');
     const state = approval();
     if (live && !state?.live_account) throw new Blocked('live_access_required');
     if (!state) throw new Blocked('permission_required');
@@ -497,7 +502,7 @@ export async function withTradeSession(account, task, live=false) {
       return work(page,validate,trade.alias,{balance:trade.balance,
         earnings:home.inventory.home_earnings_reconciled ? trade.earnings : null,start,ready,document,navigation});
     }),liveAccount);
-  });
+  }),{wait:!write});
 }
 
 // Playwright timeouts cover individual calls. Bound the whole read too.

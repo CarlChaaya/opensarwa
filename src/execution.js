@@ -25,6 +25,8 @@ const receipt=z.strictObject({
   status:z.enum(['pending','submitted','accepted','partially_filled','filled','rejected','cancelled','cancel_pending','expired'])
 });
 const lookup=input({account:id,id:receipt.shape.order_id});
+const reference=lookup.partial({id:true}).extend({client_order_id:clientId.optional()});
+const oneReference=[o=>!!o.id!==!!o.client_order_id,'Choose exactly one order ID or client order ID.'];
 const instruction=params.safeExtend({client_order_id:clientId,type:order.shape.type.default('market')});
 const details=receipt.extend({
   symbol:order.shape.symbol,side:order.shape.side,type:order.shape.type,
@@ -42,6 +44,14 @@ function savedRecord(file) {
   if (!exists(directory,true) || !exists(file)) return null;
   try { return record.parse(JSON.parse(readFileSync(file,'utf8'))); }
   catch { throw new Blocked('invalid_order_record'); }
+}
+
+// Resolve a caller's reference to the exact order Sarwa confirmed for it.
+function ownOrder(account,client_order_id) {
+  const saved=savedRecord(referenceFile(client_order_id));
+  if (saved?.owner!==digest([account,client_order_id])) throw new Blocked('order_reference_unknown');
+  if (!saved.receipt) throw new Blocked('order_uncertain');
+  return saved;
 }
 
 // Compare the original terms with the broker's current detail view without
@@ -91,8 +101,8 @@ function summary(o,r) {
 }
 
 // Supervised callers always confirm each instruction locally.
-async function confirm(guided,stage,lines,phrase) {
-  const signal=AbortSignal.timeout(60_000);
+async function confirm(guided,stage,lines,phrase,cancelled) {
+  const signal=AbortSignal.any([AbortSignal.timeout(60_000),...(cancelled ? [cancelled] : [])]);
   let terminal;
   try {
     if (guided) return await macApproval(stage,signal,lines);
@@ -110,7 +120,7 @@ function assertOperator(guided) {
 
 // The website has no verified client ID input. Reserve a local ID BEFORE
 // dispatch. A crash or lost acknowledgement must never trigger another click.
-async function submit(request,mode) {
+async function submit(request,mode,signal,cancelling=false) {
   const live=mode==='live',guided=mode==='guided';
   if (!live) assertOperator(guided);
   let dispatched=false;
@@ -118,7 +128,10 @@ async function submit(request,mode) {
     return await withTradeSession(request.account,async (open,liveAccount)=>{
       // Resolve defaults under the session lock. Reparse in the same key order
       // as supervised requests so both paths share the existing replay journal.
-      const args=(request.id ? lookup : instruction).parse({...request,account:live ? liveAccount : request.account});
+      const target=live ? liveAccount : request.account;
+      const own=cancelling && request.client_order_id ? ownOrder(target,request.client_order_id) : null;
+      const args=cancelling ? lookup.parse({account:target,id:own?.receipt.order_id ?? request.id}) :
+        instruction.parse({...request,account:target});
       const {account,client_order_id,id}=args;
       const fingerprint=digest(args);
       const output=(result,replayed)=>({source:'sarwa_trade',account,...result,replayed,
@@ -133,11 +146,15 @@ async function submit(request,mode) {
       return open(async (page,validate)=>{
         const ticket=await reviewTicket(page,id ? {...args,cancel:true} : args);
         if (id && !details.safeParse(ticket.review).success) throw new Blocked('order_unverified');
+        if (own && terms(ticket.review)!==own.terms) throw new Blocked('order_reference_conflict');
         validate();
         if (!live) {
-          await confirm(guided,id ? 'trade-cancel':'trade-submit',summary(args,ticket.review),id ? 'CANCEL '+id:'SUBMIT '+args.symbol);
+          await confirm(guided,id ? 'trade-cancel':'trade-submit',summary(args,ticket.review),id ? 'CANCEL '+id:'SUBMIT '+args.symbol,signal);
           validate();
         }
+        // An agent that stopped waiting may already be doing something else.
+        // This is the last point where nothing can have reached the broker.
+        if (signal?.aborted) throw new Blocked('request_cancelled');
         if (!exists(directory,true)) mkdirSync(directory,{mode:0o700});
         if (exists(file)) throw new Blocked('order_conflict');
         const reservation={fingerprint,...(!id && {owner:digest([account,client_order_id]),terms:terms(args)})};
@@ -163,7 +180,7 @@ async function submit(request,mode) {
         atomicWrite(file,{...reservation,receipt:result});
         return output(result,false);
       });
-    },live);
+    },live,{write:true,signal});
   } catch (error) {
     if (dispatched) throw new Blocked('order_uncertain');
     throw error;
@@ -176,6 +193,17 @@ export function tradeOperations(mode='trade') {
   const live=mode==='live';
   const prefix=live ? 'live ' : 'trade ';
   const accountParam=live ? id.optional() : id;
+  const quote=operation({
+    command:prefix+'quote',name:'sarwa_get_quote',partial:false,
+    params:input({symbol:params.shape.symbol,account:id.optional()}),
+    description:'Get the USD price Sarwa shows for one stock or ETF, with market status when displayed. It may be delayed and is not a bid, ask or guaranteed fill price. Never enters an order.',
+    data:z.strictObject({source,symbol:order.shape.symbol,price:money,market_status:z.enum(['open','closed']).optional(),retrieved_at:z.iso.datetime()}),
+    execute:({symbol,account})=>withTradeSession(account,open=>open(async (page,validate)=>{
+      const shown=await reviewTicket(page,{symbol,side:'buy',type:'market',quote:true},true);
+      validate();
+      return {source:'sarwa_trade',symbol,...shown,retrieved_at:new Date().toISOString()};
+    }),live)
+  });
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
@@ -199,7 +227,7 @@ export function tradeOperations(mode='trade') {
       ' Use a unique client_order_id. Check the actual fill. Never retry an uncertain order under a new ID.',
     params:instruction.safeExtend({account:accountParam}),
     data:receipt.extend({source,account:id,client_order_id:clientId,submitted:z.boolean(),replayed:z.boolean()}),
-    execute:args=>submit(args,mode)
+    execute:(args,_,signal)=>submit(args,mode,signal)
   });
   const list=operation({
     command:prefix+'list',name:'sarwa_list_orders',params:input({account:accountParam}),
@@ -213,18 +241,13 @@ export function tradeOperations(mode='trade') {
   });
   const get=operation({
     command:prefix+'get',name:'sarwa_get_order',partial:false,
-    params:input({account:accountParam,id:receipt.shape.order_id.optional(),client_order_id:clientId.optional()})
-      .refine(o=>!!o.id!==!!o.client_order_id,'Choose exactly one order ID or client order ID.'),
+    params:reference.safeExtend({account:accountParam}).refine(...oneReference),
     description:'Get fresh order status and fill details. Choose exactly one Sarwa ID or a local client_order_id from a confirmed submission. Never resubmits.',
     data:details.extend({account:id,source,client_order_id:clientId.optional()}),
     execute:({account:requested,id,client_order_id})=>withTradeSession(requested,(open,liveAccount)=>{
       const account=live ? liveAccount : requested;
-      const saved=client_order_id && savedRecord(referenceFile(client_order_id));
-      if (client_order_id) {
-        if (saved?.owner!==digest([account,client_order_id])) throw new Blocked('order_reference_unknown');
-        if (!saved.receipt) throw new Blocked('order_uncertain');
-        id=saved.receipt.order_id;
-      }
+      const saved=client_order_id && ownOrder(account,client_order_id);
+      if (saved) id=saved.receipt.order_id;
       return open(async (page,validate)=>{
         const {review}=await reviewTicket(page,{id});
         validate();
@@ -234,14 +257,16 @@ export function tradeOperations(mode='trade') {
     },live)
   });
   const cancel=operation({
-    command:prefix+'cancel',name:'sarwa_cancel_order',partial:false,params:lookup.safeExtend({account:accountParam}),
-    description:'Request cancellation of an open order by exact Sarwa order ID '+
+    command:prefix+'cancel',name:'sarwa_cancel_order',partial:false,
+    params:reference.safeExtend({account:accountParam}).refine(...oneReference),
+    description:'Request cancellation of an open order by exactly one Sarwa order ID or a client_order_id from a confirmed submission, '+
       (live ? 'without per-order confirmation.' : 'with local operator confirmation.')+' Check final status with sarwa_get_order.',
     data:receipt.extend({account:id,source,replayed:z.boolean()}),
-    execute:args=>submit(args,mode)
+    execute:(args,_,signal)=>submit(args,mode,signal,true)
   });
   return [{...preview,method:'previewOrder'},{...place,method:'submitOrder',write:true},
-    {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true}];
+    {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true},
+    {...quote,method:'getQuote'}];
 }
 
 export function createTradingClient(mode='trade') {

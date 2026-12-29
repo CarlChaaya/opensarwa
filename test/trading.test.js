@@ -716,3 +716,41 @@ test('account capabilities reflect the selected server and only the verified Tra
   const child=spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',code],{env});
   assert.equal((await once(child,'close'))[0],0);
 });
+
+test('a quote needs a verified login, takes a ticker and leaves no order record',async t=>{
+  const {setup,run,home}=fixture(t);
+  assert.equal((await run(['trade','quote','XYZ'])).result.error.reason,'permission_required');
+  await setup();
+  const ticket={TEST_TICKET:'inline'};
+  const {result}=await run(['trade','quote','xyz'],'',ticket);
+  assert.equal(result.status,'ok',JSON.stringify(result.error));
+  assert.equal(result.data.symbol,'XYZ');
+  assert.deepEqual(result.data.price,{amount:'100.00',currency:'USD'});
+  assert.match(result.data.retrieved_at,/Z$/);
+  assert.equal((await run(['live','quote','XYZ'],'',ticket)).result.error.reason,'live_access_required');
+  assert.equal((await run(['trade','quote','XYZ!'],'',ticket)).result.error.reason,'invalid_arguments');
+  assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
+});
+
+test('cancellation accepts the caller reference only for the same recorded order',async t=>{
+  const {setup,run,events}=fixture(t);
+  const account=await setup();
+  const ref={account,client_order_id:'mine'};
+  const cancel=['trade','cancel',...flags(ref)];
+  assert.equal((await run(cancel)).result.error.reason,'order_reference_unknown');
+  assert.equal((await run([...cancel,'--id','venue-123'])).result.error.reason,'invalid_arguments');
+  assert.equal((await run(['trade','cancel','--account',account])).result.error.reason,'invalid_arguments');
+  assert.equal((await run(['trade','submit',...flags({...order,...ref})],'SUBMIT XYZ')).result.data.order_id,'venue-123');
+  assert.equal((await run(cancel,'',{TEST_TICKET:'wrong'})).result.error.reason,'order_reference_conflict');
+  const done=await run(cancel,'CANCEL venue-123');
+  assert.equal(done.result.data?.status,'cancel_pending',JSON.stringify(done.result));
+  assert.equal(done.result.data.order_id,'venue-123');
+  const before=events();
+  // Both forms name one cancellation, so neither can send it again.
+  assert.equal((await run(cancel)).result.data.replayed,true);
+  assert.equal((await run(['trade','cancel',...flags({account,id:'venue-123'})])).result.data.replayed,true);
+  assert.equal(events(),before);
+  const lost=await run(['trade','submit',...flags({...order,account,client_order_id:'lost'})],'SUBMIT XYZ',{TEST_TICKET:'lost'});
+  assert.equal(lost.result.error.reason,'order_uncertain');
+  assert.equal((await run(['trade','cancel',...flags({account,client_order_id:'lost'})])).result.error.reason,'order_uncertain');
+});

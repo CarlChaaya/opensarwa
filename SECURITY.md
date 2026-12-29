@@ -50,6 +50,10 @@ The authorization persists across restarts and plain login checks of the same se
 
 The account alias is local to the approved dashboard. It is derived from the visible account identity, which may match the labels on another login. Opening `opensarwa review` or `opensarwa review --trade` therefore clears direct access before the interactive window opens. To change accounts, disconnect first and approve the new account list.
 
+### Cancelled requests
+
+An MCP request that is cancelled, times out or loses its client before submission is not sent. The last check runs immediately before the order action. After that point the order may reach Sarwa even though the client has stopped waiting. Look it up with the same client order ID. Real orders and cancellations never queue behind other work. They return `busy` instead.
+
 ### Receipts and recovery
 
 **If you see `order_uncertain`, stop.** A missing receipt, changed terms, cancellation of a second prompt or an interrupted connection after a potentially binding action can leave the outcome unknown. Check the exact order in Sarwa. Never send it again under another reference. “No pending orders” applies only to the visible pending tab. It excludes recurring orders and history and cannot establish whether a prior order filled or was cancelled. The website can change, and synthetic tests cannot establish the behavior of unverified controls.
