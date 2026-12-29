@@ -27,6 +27,7 @@ const inTurn = createTurns();
 
 // Only an idle owner may be asked to yield. Never retry an operation once
 // started and never take the lock away from a process using its profile.
+// Closing its browser can take seconds, so wait up to ten for the handoff.
 async function exclusive(task) {
   let started = false;
   for (let attempt = 0; ; attempt++) {
@@ -37,7 +38,7 @@ async function exclusive(task) {
         return task();
       });
     } catch (error) {
-      if (started || !(error instanceof Blocked) || error.message !== 'busy' || attempt >= 40) throw error;
+      if (started || !(error instanceof Blocked) || error.message !== 'busy' || attempt >= 250) throw error;
       if (!attempt) {
         if (!exists(idle)) throw error;
         rmSync(idle,{force:true});

@@ -883,8 +883,21 @@ test('alternating agent questions reuse results, refresh and revocation clear ev
     assert.equal((await invoke('list_accounts',{refresh:true})).data.freshness.cached,false);
     assert.equal((await invoke('get_cash')).data.freshness.cached,false);
     assert.equal(homes(),5);
-    await command(['disconnect']);
+    assert.equal((await command(['disconnect'])).status,'disconnected');
     assert.equal((await invoke('list_accounts')).error.reason,'permission_required');
+  } finally {await client.close(); await command(['disconnect']);}
+});
+
+test('disconnect waits for an idle agent whose browser is slow to close',async()=>{
+  const fixture={TEST_PAGE:'cards'};
+  await command(['login'],fixture);
+  const client=new Client({name:'slow-close',version:'1'});
+  const accounts=async()=>(await client.callTool({name:'sarwa_list_accounts',arguments:{}})).structuredContent;
+  try {
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...fixture,TEST_SLOW_CLOSE:'1'}}));
+    assert.equal((await accounts()).error,null);
+    assert.equal((await command(['disconnect'])).status,'disconnected');
+    assert.equal((await accounts()).error.reason,'permission_required');
   } finally {await client.close(); await command(['disconnect']);}
 });
 

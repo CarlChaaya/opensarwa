@@ -82,6 +82,10 @@ chromium.launchPersistentContext = async (profile, options) => {
   const context = await launch(profile, {
     headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false
   });
+  if (process.env.TEST_SLOW_CLOSE && options.headless) {
+    const close = context.close.bind(context);
+    context.close = async () => { await new Promise(resolve => setTimeout(resolve,2500)); return close(); };
+  }
   if (process.env.TEST_LIFETIME && options.headless) {
     const log = event => appendFileSync(process.env.TEST_LIFETIME,event + '\n');
     log('opened');
