@@ -149,6 +149,26 @@ async function temporaryTab(context, work) {
   }
 }
 
+// The site can replace the saved login in the background while a page is
+// already usable. Closing before the answer is stored loses the new login
+// after the old one has ended. Watch timing only, never request contents.
+function backgroundWork(context) {
+  const limit=3000, pending=new Map();
+  context.on('request',request => {
+    if (['fetch','xhr'].includes(request.resourceType())) pending.set(request,performance.now());
+  });
+  for (const event of ['requestfinished','requestfailed']) context.on(event,request => pending.delete(request));
+  // A long-running request cannot be a renewal. Never wait on it.
+  const active=() => [...pending.values()].some(start => performance.now()-start<limit);
+  return async page => {
+    const end=performance.now()+limit;
+    while (active() && !page.isClosed() && performance.now()<end) {
+      while (active() && !page.isClosed() && performance.now()<end) await delay(20);
+      await delay(100); // The page still has to store the answer.
+    }
+  };
+}
+
 async function browser(slot, interactive, work) {
   if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
   const { chromium } = await import('playwright');
@@ -168,12 +188,16 @@ async function browser(slot, interactive, work) {
     ...options, ...isolation,
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain']
   }).catch(() => { throw new Blocked('browser_unavailable'); });
+  const settle = backgroundWork(context);
+  const [page] = context.pages();
   try {
-    const [page] = context.pages();
     if (!page || context.pages().length !== 1 || page.url() !== 'about:blank') throw new Blocked('unexpected_browser_state');
     context.on('page', other => { void other.close().catch(() => {}); });
-    return await work(page);
-  } finally { await context.close(); }
+    return await work(page,settle);
+  } finally {
+    if (page) await settle(page);
+    await context.close();
+  }
 }
 
 function inventory(snapshot) {
@@ -521,7 +545,7 @@ export async function withReader(work) {
   return exclusive(async () => {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
-    return browser(state.slot,false,page => work({
+    return browser(state.slot,false,(page,settle) => work({
       read:(scope,alias,progress,checkpoint) => boundedRead(() => readApproved(page,state,scope,alias,progress,checkpoint)),
       validate() {
         const current = approval();
@@ -530,6 +554,7 @@ export async function withReader(work) {
       },
       async park() {
         // Stop the site's scripts and background refresh between requests.
+        await settle(page);
         await page.goto('about:blank',{waitUntil:'commit',timeout:3000});
       },
       onIdle
@@ -747,6 +772,12 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
         checkpoint?.(result,'activity');
         if (verifying) progress?.('Checking recent activity.');
         progress?.('Checking Trade activity.');
+        // Opened directly, the page can load without the selected account.
+        // Enter through Trade and wait until its account is on screen.
+        if (scope === 'activity') {
+          await section();
+          await readTrade(page,remaining(),true);
+        }
         await section(true);
         const report = await readActivity(page, remaining(), true);
         if (report?.rows?.length) trade.activity = report.rows;

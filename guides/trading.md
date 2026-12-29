@@ -8,7 +8,7 @@ Orders go through the Trade ticket on the Sarwa website. [Practice with paper tr
 | [Supervised](#supervised-trading) | `opensarwa trade` | You confirm it yourself. |
 | [Direct](#direct-live-trading) | `opensarwa live` | No confirmation. You enable it once per login. |
 
-Supported: market orders by dollars or shares, limit orders where Sarwa shows a separate review screen, order status, visible pending orders and cancellation. Not supported: stop orders, options, crypto and replacing a real order.
+Supported: market orders by dollars or shares, limit orders by shares, order status, visible pending orders and cancellation. Not supported: stop orders, options, crypto and replacing a real order.
 
 ## Supervised trading
 
@@ -40,7 +40,7 @@ When the ticket shows market hours, `market_status` is `open` or `closed`. An ab
 | --- | --- |
 | Buy an amount in USD | Use `--side buy --notional 20`. Check the fee and total cost. |
 | Buy or sell by share count | Use `--qty` with the number of shares you intend to trade. Sales require a share quantity. |
-| Limit the price | Use `--type limit --qty SHARES --limit-price PRICE`. A separate review screen must show the symbol, side, shares and limit. OpenSarwa stops if the website lacks this flow. |
+| Limit the price | Use `--type limit --qty SHARES --limit-price PRICE`. The order lasts until the market closes and never trades in extended hours. The estimate uses your limit, not the current price. OpenSarwa stops if the ticket shows other settings. |
 | Check status | Use the order ID from Sarwa. An accepted or pending order may still change. |
 
 **Preview a sale by shares.** Replace `SYMBOL` with the ticker of a holding and choose your own quantity. This example previews half a share and sends no order.

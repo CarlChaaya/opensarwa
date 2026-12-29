@@ -186,3 +186,18 @@ test('each server tells a new agent how to use its mode',async t=>{
   try { assert.doesNotMatch(balances.client.getInstructions(),/sarwa_/); }
   finally {await balances.client.close();}
 });
+
+test('a login the site is renewing is saved before the browser closes or parks',async t=>{
+  const {env,home,login,connect}=isolated(t);
+  env.TEST_RENEW=join(home,'renewed');
+  await login();
+  const stored=()=>existsSync(env.TEST_RENEW) ? readFileSync(env.TEST_RENEW,'utf8').trim().split('\n').length : 0;
+  const child=spawn(process.execPath,[...prefix,'accounts','list'],{env,timeout:20000});
+  assert.equal((await once(child,'close'))[0],0);
+  assert.equal(stored(),1);
+  const {client,call}=await connect();
+  try {
+    assert.equal((await call('list_accounts')).status,'partial');
+    assert.equal(stored(),2);
+  } finally {await client.close();}
+});

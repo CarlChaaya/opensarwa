@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { Blocked } from './values.js';
 
 const address = 'https://www.sarwa.co/trade/transactions';
@@ -90,7 +91,14 @@ export async function readActivity(page, timeout = 12_000, report = false) {
   let handle;
   try {
     handle = await page.waitForFunction(activity, address, { timeout, polling: 250 });
-    const result = await handle.jsonValue();
+    let result = await handle.jsonValue();
+    // The table can show placeholders before its rows arrive. Report rows as
+    // unsupported only if none became readable after a short wait.
+    for (const end = performance.now() + Math.min(timeout, 4000); result.rows === null && performance.now() < end;) {
+      await delay(250);
+      checkAddress(page);
+      result = await page.evaluate(activity, address) || result;
+    }
     checkAddress(page);
     if (result.error) throw new Blocked(result.error);
     return report ? result : result.rows;

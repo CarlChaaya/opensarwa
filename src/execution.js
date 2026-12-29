@@ -85,7 +85,8 @@ function summary(o,r) {
     (r.available_shares ? ' · Shares available '+r.available_shares : ' · Available shares unverified.'));
   if (r.price) {
     const buying=o.side==='buy';
-    quoted.push('Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
+    quoted.push(o.limit_price ? 'Current price '+r.price.amount+' USD per share · Expires at market close' :
+      'Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
       (buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
         estimatedTotal(o.side,r).amount+' USD',
       'The '+(buying ? 'Buy' : 'Sell')+' button may place this order immediately.');

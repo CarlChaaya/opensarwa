@@ -204,13 +204,26 @@ export async function investButton(page, alias, key, accepts) {
 }
 
 export async function readDashboard(page, address, key, timeout = 30_000, scope = 'snapshot', target) {
-  if (page.url() === loginURL) throw new Blocked('sign_in_required');
+  // A saved session can pass through Login while the app renews it. Wait
+  // briefly for the app to return by itself. Never inspect the login page.
+  let restored = false;
+  async function restore() {
+    if (restored) return false;
+    restored = true;
+    return page.waitForURL(address,{timeout:8000,waitUntil:'commit'}).then(() => true,() => false);
+  }
+  if (page.url() === loginURL && !await restore()) throw new Blocked('sign_in_required');
   if (page.url() !== dashboardURL(address)) throw new Blocked('unverified_address');
   let result;
   try {
     const handle = await page.waitForFunction(inventory, {address, login:loginURL, settling:true, scope, target}, { timeout, polling: 250 });
     result = await handle.jsonValue();
     await handle.dispose();
+    if (result.error === 'auth' && page.url() === loginURL && await restore()) {
+      const again = await page.waitForFunction(inventory, {address, login:loginURL, settling:true, scope, target}, { timeout, polling: 250 });
+      result = await again.jsonValue();
+      await again.dispose();
+    }
   } catch (error) {
     if (page.url() === loginURL) throw new Blocked('sign_in_required');
     if (page.url() !== address) throw new Blocked('unverified_address');

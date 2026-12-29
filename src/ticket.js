@@ -32,10 +32,17 @@ function inspect({step,order,original,diagnose=false}) {
   function chooseSide(el) {
     if (!el || el.error || el.form || el.closest('form,a,[aria-disabled=true]') ||
         el.matches(':disabled,[form],[formaction],[type=submit],[type=reset]') ||
-        el.querySelector('a,button,input,select,textarea')) return invalid;
+        el.querySelector('a,input,select,textarea')) return invalid;
+    // Only a limit option can contain one button, its own help. The click
+    // lands on the center of the option, which must be outside that button.
+    const inner=[...el.querySelectorAll('button')];
+    const help=step==='inlineChoice' && limit && inner.length===1 && !text(inner[0]) &&
+      inner[0].ariaLabel?.trim().toLowerCase()===`learn more about limit ${side} order` ? inner[0] : null;
+    if (inner.length && !help) return invalid;
     if (!original) return el;
     const rect=el.getBoundingClientRect();
-    if (el!==original || !el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
+    const top=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+    if (el!==original || !el.contains(top) || help?.contains(top)) return invalid;
     // Some radio sheets listen for pointer-up on the option. Use the
     // verified element handle for that gesture, without also firing click().
     if (step==='inlineChoice' && el.matches('[role=radio]')) return {radio:true};
@@ -136,8 +143,18 @@ function inspect({step,order,original,diagnose=false}) {
     if (step==='instrument') {
       const rows = find(root,'button,[role=button],[role=option],a[href]').filter(el=>{
         const name = text(el) || el.getAttribute('aria-label') || '';
-        return (name===symbol || name.startsWith(symbol+' ')) &&
-          /\b(stock|equity|etf)\b/i.test(name) && !/\b(option|crypto|leveraged)\b/i.test(name);
+        if ((name!==symbol && !name.startsWith(symbol+' ')) || /\b(options?|crypto|leveraged|warrants?)\b/i.test(name)) return false;
+        if (/\b(stock|equity|etf)\b/i.test(name)) return true;
+        // Search shows a company as its ticker and name, without the word
+        // stock. Require the exact ticker twice, in the row's label and in
+        // the one watchlist control beside it. A crypto pair is a ticker followed by USD.
+        const first=[...el.querySelectorAll('*')].find(part=>visible(part) && !part.childElementCount && text(part));
+        let group=el.parentElement, watch=[];
+        for (let depth=0; depth<3 && group && !group.matches('[role=dialog]') && !watch.length; depth++,group=group.parentElement) {
+          watch=find(group,'button,[role=button]').filter(part=>part!==el).map(part=>part.ariaLabel?.trim());
+        }
+        return !!el.closest('[role=dialog]') && first && text(first)===symbol && name!==symbol && !/^[A-Z]{2,}USD$/.test(symbol) &&
+          watch.length===1 && [`Add ${symbol} to a watchlist`,`Remove ${symbol} from a watchlist`].includes(watch[0]);
       });
       const row=match(rows);
       if (row?.href) {
@@ -150,8 +167,8 @@ function inspect({step,order,original,diagnose=false}) {
     // might present a further review. Preview only touches selectors/size.
     if (location.pathname.startsWith('/trade/asset/')) {
       if (location.pathname!=='/trade/asset/'+symbol || location.search || location.hash) return invalid;
-      if (limit || (side==='sell' && !qty)) return invalid;
-      const expectedMode=verb+' '+mode;
+      if ((limit || side==='sell') && !qty) return invalid;
+      const expectedMode=limit ? 'Limit '+verb+' Order' : verb+' '+mode;
       if (step==='inlineChoice') {
         const options=find(document,'[role=option],[role=menuitem]').filter(el=>
           !el.closest('a,form') && named(el,new RegExp('^'+expectedMode+'$','i')));
@@ -159,10 +176,14 @@ function inspect({step,order,original,diagnose=false}) {
         // "Close Position", automatic and conditional orders share this list.
         const radios=find(document,'[role=radio]');
         if ((qty || order.compatibility) && radios.length) {
-          const description=verb+' '+symbol+' in shares at the best available price.';
-          const expected=verb+' In Shares';
+          const description=verb+' '+symbol+(!limit ? ' in shares at the best available price.' :
+            side==='buy' ? ' at a maximum price or lower.' : ' at a minimum price or higher.');
+          const expected=limit ? expectedMode : verb+' In Shares';
           const radio=match(radios.filter(el=>text(el).startsWith(expected)));
           const active=match(radios.filter(el=>text(el).startsWith(verb+' In Dollars')));
+          // The price chart has radio buttons too. Without either option the
+          // menu is still opening, so keep waiting.
+          if (!radio && !active) return false;
           if (!radio || radio.error || !active || active.error) return order.compatibility ?
             {layout:{share_option:!!radio && !radio.error,active_dollars:!!active && !active.error}} : invalid;
           const label=text(radio),aria=radio.ariaLabel?.trim();
@@ -193,11 +214,11 @@ function inspect({step,order,original,diagnose=false}) {
         if (el.hasAttribute('aria-labelledby') || (label && aria && label!==aria)) return '';
         return label || aria || '';
       }
-      const modePattern=/^(Buy|Sell) In (Dollars|Shares)$/i;
+      const modePattern=/^(?:(?:Buy|Sell) In (?:Dollars|Shares)|Limit (?:Buy|Sell) Order)$/i;
       const modeButton=match(buttons.filter(el=>modePattern.test(text(el)) || modePattern.test(el.ariaLabel?.trim())));
       if (!modeButton) return false;
       if (modeButton.error || !controlName(modeButton) || modeButton.closest('a,form')) return invalid;
-      const current=controlName(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
+      const current=controlName(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ') || current==='limit '+side+' order';
       const fields=find(root,'input').filter(el=>{
         if (!['text','tel','number'].includes(el.type)) return false;
         if (el.placeholder==='0') return true;
@@ -206,6 +227,22 @@ function inspect({step,order,original,diagnose=false}) {
           /^(?:0(?:\.0+)?\s*)?shares$/i.test(text(wrapper)) && !el.form && !el.closest('form,a');
       });
       if (fields.length!==1) return fields.length ? invalid : false;
+      // A limit ticket adds a price, an expiry and an extended hours switch.
+      // Accept only one price, the regular session and today's expiry.
+      const price=limit ? match(find(root,'input').filter(el=>el.type==='text' &&
+        /^limit price$/i.test(el.ariaLabel?.trim()) && !el.form && !el.closest('form,a'))) : null;
+      const plain=el=>/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(el.value) ? el.value.replaceAll(',','') : el.value;
+      function onlyTicketInputs(panel) {
+        const controls='input,select,textarea,[contenteditable=true]';
+        if (!limit) return find(panel,controls).length===1;
+        const all=[...panel.querySelectorAll(controls)],extra=all.filter(el=>el!==fields[0] && el!==price);
+        const expiry=find(panel,'button,[role=button]').filter(el=>/^Expires\b/i.test(text(el)));
+        const hours=/\bextended hours\b/i.test(text(panel));
+        return all.includes(price) && all.length===2+extra.length && extra.length===(hours ? 1 : 0) &&
+          extra.every(el=>el.type==='checkbox' && el.matches('[role=switch]') && !el.checked && !el.indeterminate &&
+            !el.matches('[aria-checked=true],[data-state=checked]')) &&
+          expiry.length===1 && /^Expires Market close$/i.test(text(expiry[0]));
+      }
       const ticketActions=()=>buttons.filter(el=>[text(el),el.ariaLabel?.trim()].some(
         name=>name==='Buy '+symbol || name==='Sell '+symbol));
       function ticketPanel(submit,group) {
@@ -225,7 +262,8 @@ function inspect({step,order,original,diagnose=false}) {
           if (value) tokens.push(value);
         }
         const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
-        if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i.test(labels)) return null;
+        if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i
+          .test(limit ? labels.replace(' extended hours ',' ') : labels)) return null;
         const states=tokens.filter(t=>/^Market (Open|Closed)$/i.test(t));
         if (states.length>1) return null;
         const market_status=states[0]?.split(' ')[1].toLowerCase();
@@ -339,9 +377,11 @@ function inspect({step,order,original,diagnose=false}) {
           emptySwitch(ticketPanel(submit),submit,pair,verb);
         return known || modeButton.matches('[aria-haspopup=menu],[aria-haspopup=listbox]') ? chooseSide(modeButton) : invalid;
       }
-      if (current!==expectedMode.toLowerCase()) return step==='inlineSize' ? false : invalid;
+      if (current!==expectedMode.toLowerCase()) return ['inlinePrice','inlineSize'].includes(step) ? false : invalid;
       if (step==='inlineSize') return fields[0];
-      if (!['estimate','inlineReview','inlineCommit'].includes(step) || fields[0].value!==(qty ?? notional)) return invalid;
+      if (step==='inlinePrice') return price;
+      if (!['estimate','inlineReview','inlineCommit'].includes(step) || plain(fields[0])!==(qty ?? notional)) return invalid;
+      if (limit && (!price || price.error || plain(price)!==limit_price)) return invalid;
       const missing=field=>diagnose ? {missing:field} : false;
       const submit=ticketActions();
       if (submit.length!==1 || controlName(submit[0])!==ticket || submit[0].matches(':disabled,[aria-disabled=true]')) return missing('ticket');
@@ -350,12 +390,12 @@ function inspect({step,order,original,diagnose=false}) {
       const panel=ticketPanel(submit[0]);
       if (!panel ||
           submit[0].form || submit[0].closest('a,form') || fields[0].disabled || fields[0].readOnly ||
-          find(panel,'input,select,textarea,[contenteditable=true]').length!==1 ||
+          !onlyTicketInputs(panel) ||
           find(root,'[aria-label*="switch account" i],[aria-label*="select account" i]').length) return invalid;
       const shown=readPanel(panel);
       if (!shown) return invalid;
       const {tokens,labels,amount,market_status}=shown;
-      const price=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
+      const quoted=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
       const estimates=labels.match(/\bestimated (?:traded )?value\b/g) ?? [];
       if (estimates.length>1) return invalid;
       const displayed=estimates.length ? amount(estimates[0]) : null;
@@ -373,18 +413,19 @@ function inspect({step,order,original,diagnose=false}) {
         if (labels.includes(' shares available ') && (!available_shares ||
             shareUnits(available_shares)>shareUnits(position_qty))) return invalid;
       }
-      if (!price || !/[1-9]/.test(price.amount)) return missing('price');
+      if (!quoted || !/[1-9]/.test(quoted.amount)) return missing('price');
       if (!shares || !/[1-9]/.test(shares) || !estimated_value || !/[1-9]/.test(estimated_value.amount)) return missing('shares');
       if (!fee) return missing('fee');
       if (side==='buy' && !buying_power) return missing('buying_power');
       if (side==='sell' && !available_shares && !position_qty) return missing('shares');
-      const quote={price,fee,estimated_value,...(notional && {estimated_shares:shares}),
+      const quote={price:quoted,fee,estimated_value,...(notional && {estimated_shares:shares}),
         ...(market_status && {market_status}),...(position_qty && {position_qty}),
         ...(side==='buy' ? {buying_power} : available_shares && {available_shares})};
       // A quote is only executable when buying power covers the fee too.
       // Check the displayed fractional estimate at its quoted precision.
       const gross=units(estimated_value.amount),cost=gross+units(fee.amount);
-      const priceUnits=units(price.amount);
+      // A limit order is valued at its limit, not at the current price.
+      const priceUnits=units(limit ? limit_price : quoted.amount);
       const gap=priceUnits*shareUnits(shares)-gross*shareScale;
       const places=Math.max(5,shares.split('.')[1]?.length ?? 0);
       // A share quote can show sub-cent proceeds. Preserve the full amount
@@ -570,7 +611,9 @@ export async function reviewTicket(page, order, previewOnly=false) {
           } finally {await active.dispose();}
         }
         await el.fill(fill,{timeout:3000});
-        if (await el.inputValue()!==fill) throw new Blocked('order_unverified');
+        const shown=await el.inputValue();
+        // The site can add thousands separators to the same number.
+        if (shown!==fill && (!/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(shown) || shown.replaceAll(',','')!==fill)) throw new Blocked('order_unverified');
       } else if (['select','side','inlineSide','inlineMode','inlineChoice'].includes(step)) {
         await el.scrollIntoViewIfNeeded({timeout:3000});
         const result=await page.evaluate(inspect,{step,order,original:handle});
@@ -622,6 +665,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
         inline=true;
         await act('inlineSide');
         if (await act('inlineMode')!=='ready') await act('inlineChoice');
+        if (order.type==='limit') await act('inlinePrice',order.limit_price);
         await act('inlineSize',order.qty ?? order.notional);
       } else {
         await act('mode');
@@ -680,7 +724,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
     }
     const errors={search:'trade_search_unavailable',instrument:'trade_asset_unverified',
       side:'trade_ticket_unavailable',inlineSide:'trade_side_unverified',inlineChoice:'trade_units_unverified',
-      inlineMode:'trade_units_unverified',inlineSize:'trade_amount_unverified',estimate:'trade_estimate_unverified',
+      inlineMode:'trade_units_unverified',inlineSize:'trade_amount_unverified',inlinePrice:'trade_amount_unverified',estimate:'trade_estimate_unverified',
       quote:'trade_price_unverified'};
     throw new Blocked(previewOnly && errors[stage] || 'order_unverified');
   }

@@ -129,3 +129,12 @@ test('mixed Trade activity preserves verified rows and counts unsupported rows o
   assert.equal(group.rows.length,5);
   assert.ok(group.rows.every(item=>item.indistinguishable));
 });
+
+test('placeholder rows are not reported as unsupported while the real rows are still loading', async () => {
+  const blank = row('-', '-', '-', '-', '-');
+  await page.setContent('<main>' + header + '<div id="rows">' + blank + blank + '</div></main>');
+  await page.evaluate(rows => setTimeout(() => { document.querySelector('#rows').innerHTML = rows; }, 700), dividend);
+  const report = await readActivity(page, renderTimeout, true);
+  assert.equal(report.rows?.length, 1);
+  assert.equal(report.unsupported, 0);
+});

@@ -37,7 +37,7 @@ You need macOS or Linux and [Node.js](https://nodejs.org/en/download) 22.12 or n
 **1. Install**
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.18/opensarwa-0.4.0-rc.18.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.19/opensarwa-0.4.0-rc.19.tgz
 ```
 
 **2. Try it with sample accounts.** No sign-in needed.
@@ -91,6 +91,8 @@ Restart the app and ask:
 
 > Show my Sarwa balances, holdings and buying power. Point out anything that doesn't add up.
 
+**When your sign-in expires**, an agent that can run commands on your Mac can open the window for you with `opensarwa login --guided`. You enter your password and approve. The agent never sees it.
+
 Your agent and its provider will see the data it reads. To share balances only, use `--balances` instead of `--read`.
 
 ## Commands
@@ -134,14 +136,14 @@ For an agent, use the flag in place of `--read` in the setup command. For Claude
 > [!WARNING]
 > Supervised and direct orders use real money. Direct mode stays off until you run `opensarwa login --live`. Turn it off again with `opensarwa live disable`.
 
-You can place market orders by dollars or shares, check an order and cancel it. Limit orders work only when Sarwa shows a separate review screen. Give each order its own reference. Sending the same request with the same reference on this computer won't place it twice. If you ever see `order_uncertain`, check Orders in Sarwa before doing anything else.
+You can place market orders by dollars or shares, check an order and cancel it. Limit orders use shares and last until the market closes. Give each order its own reference. Sending the same request with the same reference on this computer won't place it twice. If you ever see `order_uncertain`, check Orders in Sarwa before doing anything else.
 
 **[Read the trading guide](guides/trading.md) before your first real order.**
 
 ## Node.js
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.18/opensarwa-0.4.0-rc.18.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.19/opensarwa-0.4.0-rc.19.tgz
 ```
 
 ```js

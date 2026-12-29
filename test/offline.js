@@ -180,11 +180,20 @@ async function fixture(context,options) {
   if (process.env.TEST_NO_DETAILS) await context.addInitScript(() => {
     Object.defineProperty(HTMLTableElement.prototype, 'rows', {get(){throw Error('PRIVATE table read');}});
   });
+  if (process.env.TEST_RENEW && options.headless) {
+    // Only a stored answer proves that the page received its new login.
+    await context.exposeBinding('stored',() => appendFileSync(process.env.TEST_RENEW,'stored\n'));
+  }
   let overviews = 0;
   await context.route('**/*', route => {
     const url = route.request().url();
     if (process.env.TEST_DEFER && url.endsWith('/delayed.js')) {
       // Leave an unrelated deferred script pending until the context closes.
+      return;
+    }
+    if (process.env.TEST_RENEW && url.endsWith('/renew')) {
+      // The site replaces the saved login while the page is already usable.
+      setTimeout(() => void route.fulfill({body:'new'}).catch(() => {}),600);
       return;
     }
     if (process.env.TEST_ASSETS && url.endsWith('/decorative.png')) {
@@ -492,6 +501,8 @@ async function fixture(context,options) {
           views['/trade/transactions']+='<script defer src="/delayed.js"></script>';
         }
       }
+      if (process.env.TEST_RENEW && options.headless) views['/home']+=
+        '<script>fetch("/renew").then(r=>r.text()).then(text=>{localStorage.login=text;window.stored()})</script>';
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });
     }

@@ -394,7 +394,7 @@ test('targeted Trade reads use just their own views, preserve coverage and requi
   const miss = await command(['positions','list','--account','1111111111111111'],options);
   assert.equal(miss.error.reason,'account_not_found');
   assert.equal(miss.data,null);
-  assert.equal(readFileSync(options.TEST_LOG,'utf8'),'/home\n/home\n/trade\n/home\n/trade\n/home\n/trade/transactions\n/home\n');
+  assert.equal(readFileSync(options.TEST_LOG,'utf8'),'/home\n/home\n/trade\n/home\n/trade\n/home\n/trade\n/trade/transactions\n/home\n');
   await command(['disconnect']);
 });
 
@@ -1132,4 +1132,16 @@ test('UI summary compares holdings with net deposits plus dollar total return, i
       }
     }
   } finally {await command(['disconnect']);}
+});
+
+test('activity alone opens Trade first, since the page can have no account when opened directly', async () => {
+  const log=join(home,'activity-order');
+  const extra={TEST_PAGE:'cards',TEST_LOG:log};
+  await command(['login'],extra);
+  try {
+    writeFileSync(log,'');
+    const result=await command(['activities','list'],extra);
+    assert.equal(result.data.accounts[0].activity.length,1);
+    assert.equal(readFileSync(log,'utf8'),'/home\n/trade\n/trade/transactions\n');
+  } finally { await command(['disconnect']); }
 });

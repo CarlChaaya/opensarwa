@@ -211,6 +211,7 @@ test('a redirect to login interrupts Home polling without waiting for the page t
   let timedOut=false;
   const redirected={
     url:()=>page.url(),
+    waitForURL:async()=>{throw Object.assign(new Error(),{name:'TimeoutError'});},
     waitForFunction:async(fn,args,opts)=>{
       // A same-document redirect can happen after the initial URL check.
       await page.evaluate(url=>history.replaceState(null,'',url),loginURL);
@@ -220,6 +221,26 @@ test('a redirect to login interrupts Home polling without waiting for the page t
   };
   await assert.rejects(readDashboard(redirected,home,key),{message:'sign_in_required'});
   assert.equal(timedOut,false);
+});
+
+test('a saved session that passes through Login is given time to restore itself', async()=>{
+  const home=new URL('/home?initial=false',loginURL).href;
+  const body='<div><span>Overall balance</span><span>$10.00 Earnings $1.00 Returns</span></div>'+
+    '<button>Sarwa Trade Account Balance Earnings $10.00 10% $1.00</button>';
+  for (const before of [0,300]) {
+    await page.goto(home);
+    // The app routes to Login, renews the session, then returns by itself.
+    await page.evaluate(({home,login,body,before})=>{
+      const leave=()=>{
+        history.replaceState(null,'',login);
+        document.body.innerHTML='<h1>Sign in</h1><input type="password">';
+        setTimeout(()=>{history.replaceState(null,'',home);document.body.innerHTML=body;},900);
+      };
+      if (before) setTimeout(leave,before);
+      else leave();
+    },{home,login:loginURL,body,before});
+    assert.equal((await readDashboard(page,home,key)).accounts[0].product,'Trade');
+  }
 });
 
 test('a slow Home restoration can finish without a new login or navigation', async () => {
