@@ -1,8 +1,8 @@
 // Agents issue parallel calls, give up on slow ones and act on error fields.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -200,4 +200,21 @@ test('a login the site is renewing is saved before the browser closes or parks',
     assert.equal((await call('list_accounts')).status,'partial');
     assert.equal(stored(),2);
   } finally {await client.close();}
+});
+
+test('every command explains itself with --help instead of running or failing',() => {
+  const help = execFileSync(process.execPath,['src/cli.js','--help'],{encoding:'utf8'});
+  const home = mkdtempSync(join(tmpdir(),'opensarwa-test-'));
+  try {
+    for (const command of ['demo','login','verify','status','doctor','disconnect','snapshot','review','config','mcp',
+      'accounts','portfolio','cash','positions','activities','orders','paper','trade','live','live disable','browser','browser install']) {
+      for (const flag of ['--help','-h']) {
+        const text = execFileSync(process.execPath,['src/cli.js',...command.split(' '),flag],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:home}});
+        assert.ok(text.includes('opensarwa '+command.split(' ')[0]),command);
+        assert.doesNotMatch(text,/"status"/,command);
+      }
+    }
+    assert.deepEqual(readdirSync(home),[]);
+    assert.match(help,/Append --help to a command/);
+  } finally { rmSync(home,{recursive:true,force:true}); }
 });

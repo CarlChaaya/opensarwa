@@ -70,7 +70,14 @@ If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
   verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',
-  review:'opensarwa review [--trade]\nOpen a private browser with normal account rights.'
+  review:'opensarwa review [--trade]\nOpen a private browser with normal account rights.',
+  demo:'opensarwa demo\nShow fictional accounts. Needs no sign-in and never opens Sarwa.',
+  status:'opensarwa status\nShow whether a sign-in and direct live access are saved on this computer. Does not contact Sarwa.',
+  doctor:'opensarwa doctor [--trade [<ticker>]]\nCheck the local setup. --trade also checks the Trade and Orders pages, and an empty ticket if you add a ticker. No order is sent.',
+  disconnect:'opensarwa disconnect\nRemove the saved sign-in and approval from this computer. Orders at Sarwa are unchanged.',
+  snapshot:'opensarwa snapshot\nRead every supported view at once. Kept for older integrations. Prefer opensarwa portfolio.',
+  'live disable':'opensarwa live disable\nTurn off direct real orders. Reads keep working and existing orders are unchanged.',
+  'browser install':'opensarwa browser install [--dry-run]\nInstall Chromium. Sign-in does this automatically if needed.'
 };
 
 function parseOptions(op, args) {
@@ -173,7 +180,8 @@ const liveWarning='Direct real orders enabled without per-order confirmation. Tu
 
 async function main(args) {
   if (!args.length || (args.length === 1 && ['help','--help','-h'].includes(args[0]))) return help;
-  if (args.length===2 && ['--help','-h'].includes(args[1]) && Object.hasOwn(guides,args[0])) return guides[args[0]];
+  const topic = ['--help','-h'].includes(args.at(-1)) && args.slice(0,-1).join(' ');
+  if (topic && Object.hasOwn(guides,topic)) return guides[topic];
   if (args.length === 1 && args[0] === '--version') return pkg.version;
   if (args[0] === 'mcp') {
     const config = serverOptions(args);

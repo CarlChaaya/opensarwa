@@ -180,6 +180,10 @@ OpenSarwa opens the Sarwa website in its own background browser, reads what's on
 - **[Troubleshooting](guides/troubleshooting.md)** · Installation, sign-in and error codes
 - **[Security and privacy](SECURITY.md)** · What is stored, where it lives and how to remove it
 
-Found a bug? [Open an issue](https://github.com/CarlChaaya/opensarwa/issues) without any account details. Report security problems [privately](https://github.com/CarlChaaya/opensarwa/security/advisories/new).
+## Help improve it
+
+- **Try it on your account.** [Tell us what worked](https://github.com/CarlChaaya/opensarwa/issues/new?template=tester.yml), without any amounts or account details.
+- **Found a bug?** [Report it](https://github.com/CarlChaaya/opensarwa/issues/new?template=bug.yml). Send security problems [privately](https://github.com/CarlChaaya/opensarwa/security/advisories/new).
+- **Want to change the code?** Start with the [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md).
 
 [MIT license](LICENSE)

@@ -1,0 +1,39 @@
+name: Bug report
+description: Something failed or gave a wrong answer
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**This page is public.** Leave out amounts, account names, order IDs, screenshots and browser logs."
+  - type: input
+    id: command
+    attributes:
+      label: What did you run?
+      description: The command, agent tool or method. Replace account and order IDs with `ID`.
+      placeholder: opensarwa portfolio --activity-limit 5
+    validations: {required: true}
+  - type: input
+    id: reason
+    attributes:
+      label: Error reason
+      description: The short code in the result, if there is one.
+      placeholder: unverified_layout
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      description: From `opensarwa --version` and `node --version`.
+      placeholder: 0.4.0-rc.20, Node 24, macOS 15
+    validations: {required: true}
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed all account details.
+          required: true

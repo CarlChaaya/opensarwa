@@ -1,0 +1,53 @@
+name: Tester report
+description: Tell us what worked on your account
+labels: [tester report]
+body:
+  - type: markdown
+    attributes:
+      value: "Run `opensarwa verify --saved` and `opensarwa portfolio`, then compare with Sarwa. **This page is public**, so describe results without amounts or account details."
+  - type: checkboxes
+    id: products
+    attributes:
+      label: Which accounts did you check?
+      options:
+        - label: Invest
+        - label: Trade
+        - label: Save or Save+
+        - label: Crypto
+        - label: Joint or corporate
+  - type: dropdown
+    id: balances
+    attributes:
+      label: Did the balances match Sarwa?
+      options: ['Yes', 'No', 'Some were unknown', 'It did not finish']
+    validations: {required: true}
+  - type: dropdown
+    id: holdings
+    attributes:
+      label: Did the holdings match Sarwa?
+      options: ['Yes', 'No', 'Some were unknown', 'I have none', 'It did not finish']
+    validations: {required: true}
+  - type: dropdown
+    id: login
+    attributes:
+      label: How long did your sign-in last?
+      options: ['Still working', 'Less than an hour', 'Less than a day', 'More than a day', 'Not sure']
+    validations: {required: true}
+  - type: textarea
+    id: notes
+    attributes:
+      label: What was confusing or didn't work?
+      description: Include the error reason if there was one.
+  - type: input
+    id: version
+    attributes:
+      label: Version, system and agent
+      placeholder: 0.4.0-rc.20, macOS 15, Claude Code
+    validations: {required: true}
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed all account details.
+          required: true
