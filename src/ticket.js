@@ -36,6 +36,9 @@ function inspect({step,order,original,diagnose=false}) {
     if (!original) return el;
     const rect=el.getBoundingClientRect();
     if (el!==original || !el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
+    // Some radio sheets listen for pointer-up on the option. Use the
+    // verified element handle for that gesture, without also firing click().
+    if (step==='inlineChoice' && el.matches('[role=radio]')) return {radio:true};
     el.click();
     return {clicked:true};
   }
@@ -150,8 +153,37 @@ function inspect({step,order,original,diagnose=false}) {
       if (limit || (side==='sell' && !qty)) return invalid;
       const expectedMode=verb+' '+mode;
       if (step==='inlineChoice') {
-        return match(find(document,'[role=option],[role=menuitem]').filter(el=>
-          !el.closest('a,form') && named(el,new RegExp('^'+expectedMode+'$','i'))));
+        const options=find(document,'[role=option],[role=menuitem]').filter(el=>
+          !el.closest('a,form') && named(el,new RegExp('^'+expectedMode+'$','i')));
+        // The Trade sheet repeats the symbol and order type under each radio.
+        // "Close Position", automatic and conditional orders share this list.
+        const radios=find(document,'[role=radio]');
+        if ((qty || order.compatibility) && radios.length) {
+          const description=verb+' '+symbol+' in shares at the best available price.';
+          const expected=verb+' In Shares';
+          const radio=match(radios.filter(el=>text(el).startsWith(expected)));
+          const active=match(radios.filter(el=>text(el).startsWith(verb+' In Dollars')));
+          if (!radio || radio.error || !active || active.error) return order.compatibility ?
+            {layout:{share_option:!!radio && !radio.error,active_dollars:!!active && !active.error}} : invalid;
+          const label=text(radio),aria=radio.ariaLabel?.trim();
+          const group=el=>el.closest('[role=radiogroup]') ?? el.parentElement;
+          const checked=el=>el.matches('[aria-checked=true],input:checked,[data-state=checked]');
+          const layout={
+            share_option:[expected+' '+description,expected+description].includes(label),
+            accessible_label:!radio.hasAttribute('aria-labelledby') && (!aria || aria===label || aria===expected),
+            dollar_label:text(active).includes(verb+' '+symbol+' in $'),
+            active_dollars:checked(active) && !active.matches('[aria-checked=false],[data-state=unchecked]'),
+            inactive_shares:!checked(radio) && radio.matches('[aria-checked=false],[data-state=unchecked]'),
+            single_selection:find(group(radio),'[role=radio]').filter(checked).length===1,
+            same_group:group(active)===group(radio),
+            separate_option:!radio.parentElement.closest('a,button,[role=button],[role=radio],form')
+          };
+          if (order.compatibility) return {layout};
+          if (!Object.values(layout).every(Boolean)) return invalid;
+          options.push(radio);
+        }
+        if (order.compatibility) return options.length ? {layout:{share_option:options.length===1}} : false;
+        return options.length ? chooseSide(match(options)) : false;
       }
       if (!headings.includes(symbol)) return false;
       // An icon-only control can have an exact accessible name. Conflicting
@@ -165,9 +197,15 @@ function inspect({step,order,original,diagnose=false}) {
       const modeButton=match(buttons.filter(el=>modePattern.test(text(el)) || modePattern.test(el.ariaLabel?.trim())));
       if (!modeButton) return false;
       if (modeButton.error || !controlName(modeButton) || modeButton.closest('a,form')) return invalid;
-      const fields=find(root,'input').filter(el=>el.placeholder==='0' && ['text','tel','number'].includes(el.type));
-      if (fields.length!==1) return fields.length ? invalid : false;
       const current=controlName(modeButton).toLowerCase(),correctSide=current.startsWith(side+' ');
+      const fields=find(root,'input').filter(el=>{
+        if (!['text','tel','number'].includes(el.type)) return false;
+        if (el.placeholder==='0') return true;
+        const wrapper=el.closest('button,[role=button]');
+        return qty && current===expectedMode.toLowerCase() && wrapper &&
+          /^(?:0(?:\.0+)?\s*)?shares$/i.test(text(wrapper)) && !el.form && !el.closest('form,a');
+      });
+      if (fields.length!==1) return fields.length ? invalid : false;
       const ticketActions=()=>buttons.filter(el=>[text(el),el.ariaLabel?.trim()].some(
         name=>name==='Buy '+symbol || name==='Sell '+symbol));
       function ticketPanel(submit,group) {
@@ -175,17 +213,49 @@ function inspect({step,order,original,diagnose=false}) {
         while (panel && !(panel.contains(modeButton) && panel.contains(submit) && (!group || panel.contains(group)))) panel=panel.parentElement;
         return panel && root.contains(panel) ? panel : null;
       }
-      if (['side','inlineSide','inlineMode'].includes(step)) {
+      // The web ticket also uses a segmented pair of ordinary buttons. Match
+      // the complete zero-value form, never an isolated Buy or Sell control.
+      function emptyChecks(panel,submit,pair,currentVerb) {
+        if (!panel || !submit || submit.error || pair.length!==2) return {complete_ticket:false};
+        const controls=find(panel,'button,[role=button]');
+        const [buy,sell]=pair.map(el=>el.getBoundingClientRect());
+        const content=text(panel);
+        return {
+          ticket_scope:panel!==root && !panel.closest('form,a') && panel.contains(submit),
+          disabled_action:submit.matches(':disabled,[aria-disabled=true]') && controlName(submit)===currentVerb+' '+symbol,
+          side_buttons:pair.every(el=>el.matches('button:not([role]),[role=button]')),
+          consistent_state:pair.every(el=>controlName(el)===currentVerb ?
+            !el.matches('[aria-selected=false],[aria-pressed=false],[aria-checked=false],[data-state=inactive]') :
+            !el.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],[data-state=active]')),
+          side_labels:controlName(pair[0])==='Buy' && controlName(pair[1])==='Sell',
+          mode_icon:!!modeButton.querySelector('svg,img,[role=img]'),
+          dollar_mode:current.endsWith(' in dollars'),
+          single_input:!fields[0].disabled && !fields[0].readOnly && !fields[0].form &&
+            find(panel,'input,select,textarea,[contenteditable=true]').length===1,
+          control_order:controls[0]===pair[0] && controls[1]===pair[1] && controls[2]===modeButton,
+          paired:Math.abs(buy.top-sell.top)<=2 && Math.abs(buy.height-sell.height)<=2 &&
+            sell.left>=buy.right-1 && sell.left-buy.right<=24 && Math.abs(buy.width-sell.width)<=4,
+          price_label:content.includes(symbol+' price'),
+          zero_quote:/Estimated number of shares\s*0(?:\.0+)?\s*Fee\s*\$\s*0(?:\.00)?(?=\s|$)/i.test(content),
+          account_label:(currentVerb==='Buy' ? /Buying Power\s*\$\s*[\d,.]+/i : /Positions\s*[\d,.]+\s*shares?\b/i).test(content)
+        };
+      }
+      const emptySwitch=(...args)=>Object.values(emptyChecks(...args)).every(Boolean);
+      if (['side','inlineSide','inlineMode','layout'].includes(step)) {
         if (fields[0].value && !/^0(?:\.0+)?$/.test(fields[0].value)) return invalid;
         if (step==='side') return {inline:true};
-        // Only unselected tabs and menu selectors may change the ticket.
-        // An ordinary Buy/Sell button could itself be an order action.
+        const choices='button,[role=button],[role=tab],[role=radio]';
+        const pair=find(root,choices).filter(el=>/^(Buy|Sell)$/i.test(text(el) || el.ariaLabel?.trim()));
+        if (step==='layout') {
+          const submit=match(ticketActions());
+          const panel=submit && !submit.error && ticketPanel(submit);
+          return {layout:emptyChecks(panel,submit,pair,verb)};
+        }
         if (step==='inlineSide') {
           if (correctSide) return {ready:true};
-          const choices='button,[role=button],[role=tab],[role=radio]';
-          const pair=find(root,choices).filter(el=>/^(Buy|Sell)$/i.test(text(el) || el.ariaLabel?.trim()));
           const selector=match(pair.filter(el=>(text(el) || el.ariaLabel.trim()).toLowerCase()===side));
-          if (!selector || (!selector.error && selector.matches(':disabled,[aria-disabled=true]'))) {
+          if (!selector || (!selector.error && (selector.matches(':disabled,[disabled],[aria-disabled=true]') ||
+              getComputedStyle(selector).pointerEvents==='none' || getComputedStyle(selector).cursor==='not-allowed'))) {
             return side==='sell' ? {missing:'sell'} : invalid;
           }
           const other=pair.find(el=>el!==selector);
@@ -213,11 +283,21 @@ function inspect({step,order,original,diagnose=false}) {
             selector.matches('[role=radio][aria-checked=false]') && other.matches('[role=radio][aria-checked=true]');
           const pressed=(!group || group.matches('[role=group]')) && pair.every(el=>el.matches('button:not([role]),[role=button]')) &&
             selector.matches('[aria-pressed=false]') && other.matches('[aria-pressed=true]');
-          return tabs || radios || pressed ? chooseSide(selector) : invalid;
+          if (tabs || radios || pressed) return chooseSide(selector);
+          if (group || !emptySwitch(panel,submit,pair,opposite)) return invalid;
+          // The segmented switch renders before this asset's position.
+          // Wait on the asset summary, never click repeatedly to test it.
+          if (side==='sell' && !/\bYour Holdings\b.{0,100}\bShares\b.{0,48}\bAverage Price\b/i.test(text(root))) {
+            return diagnose ? {missing:'sell'} : false;
+          }
+          return chooseSide(selector);
         }
-        if (!correctSide) return false;
+        if (!correctSide) return diagnose && side==='sell' ? {missing:'sell'} : false;
         if (current===expectedMode.toLowerCase()) return {ready:true};
-        return modeButton.matches('[aria-haspopup=menu],[aria-haspopup=listbox]') ? modeButton : invalid;
+        const submit=match(ticketActions());
+        const known=(qty || order.compatibility) && pair.length===2 && submit && !submit.error &&
+          emptySwitch(ticketPanel(submit),submit,pair,verb);
+        return known || modeButton.matches('[aria-haspopup=menu],[aria-haspopup=listbox]') ? chooseSide(modeButton) : invalid;
       }
       if (current!==expectedMode.toLowerCase()) return step==='inlineSize' ? false : invalid;
       if (step==='inlineSize') return fields[0];
@@ -242,6 +322,9 @@ function inspect({step,order,original,diagnose=false}) {
       }
       const labels=' '+tokens.join(' ').replace(/\$\s+/g,'$').replace(/\s*:(?= )/g,'').toLowerCase()+' ';
       if (/\b(aed|eur|gbp|margin|short sell|recurring|limit order|stop order|extended hours|auto trade|account number|account name)\b/i.test(labels)) return invalid;
+      const states=tokens.filter(t=>/^Market (Open|Closed)$/i.test(t));
+      if (states.length>1) return invalid;
+      const market_status=states[0]?.split(' ')[1].toLowerCase();
       function amount(label,usd=true) {
         const key=' '+label.toLowerCase()+' ';
         const i=labels.indexOf(key);
@@ -253,35 +336,55 @@ function inspect({step,order,original,diagnose=false}) {
         return usd ? {amount:n,currency:'USD'} : n;
       }
       const price=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
-      const estimated_value=notional ? {amount:notional,currency:'USD'} : amount('Estimated value');
+      const estimates=labels.match(/\bestimated (?:traded )?value\b/g) ?? [];
+      if (estimates.length>1) return invalid;
+      const displayed=estimates.length ? amount(estimates[0]) : null;
+      if (notional && estimates.length && (!displayed || units(displayed.amount)!==units(notional))) return invalid;
+      const estimated_value=notional ? {amount:notional,currency:'USD'} : displayed;
       const fee=amount('Fee'),buying_power=amount('Buying Power'),available_shares=amount('Shares available',false);
+      // A position is only an upper bound. Other orders may reserve shares.
+      // The active Sell <ticker> button and exact share mode were checked above.
+      let position_qty;
+      if (side==='sell' && labels.includes(' positions ')) {
+        const rows=tokens.filter(t=>/^Positions(?:\s|:|$)/i.test(t));
+        const position=/ positions (\d{1,12}(?:\.\d{1,9})?) shares? /.exec(labels);
+        if (rows.length!==1 || !position || labels.indexOf(' positions ')!==labels.lastIndexOf(' positions ')) return invalid;
+        position_qty=position[1];
+        if (labels.includes(' shares available ') && (!available_shares ||
+            shareUnits(available_shares)>shareUnits(position_qty))) return invalid;
+      }
       if (!price || !/[1-9]/.test(price.amount)) return missing('price');
       if (!shares || !/[1-9]/.test(shares) || !estimated_value || !/[1-9]/.test(estimated_value.amount)) return missing('shares');
       if (!fee) return missing('fee');
       if (side==='buy' && !buying_power) return missing('buying_power');
-      if (side==='sell' && !available_shares) return missing('shares');
+      if (side==='sell' && !available_shares && !position_qty) return missing('shares');
       const quote={price,fee,estimated_value,...(notional && {estimated_shares:shares}),
-        ...(side==='buy' ? {buying_power} : {available_shares})};
+        ...(market_status && {market_status}),...(position_qty && {position_qty}),
+        ...(side==='buy' ? {buying_power} : available_shares && {available_shares})};
       // A quote is only executable when buying power covers the fee too.
       // Check the displayed fractional estimate at its quoted precision.
       const gross=units(estimated_value.amount),cost=gross+units(fee.amount);
       const priceUnits=units(price.amount);
       const gap=priceUnits*shareUnits(shares)-gross*shareScale;
       const places=Math.max(5,shares.split('.')[1]?.length ?? 0);
-      const tolerance=(qty ? 0n : priceUnits*10n**BigInt(9-places))+10n**6n*shareScale;
+      // A share quote can show sub-cent proceeds. Preserve the full amount
+      // and compare at its displayed precision. User-entered USD stays cents.
+      const precision=Math.max(2,estimated_value.amount.split('.')[1]?.length ?? 0);
+      const tolerance=(qty ? 0n : priceUnits*10n**BigInt(9-places))+10n**BigInt(8-precision)*shareScale;
       if ((gap<0n ? -gap : gap)>tolerance ||
-          ![estimated_value,fee].every(v=>/^\d+(?:\.\d{1,2})?$/.test(v.amount))) return invalid;
+          !/^\d+(?:\.\d{1,2})?$/.test(fee.amount)) return invalid;
       let checks='passed';
       if (side==='buy' && cost>units(buying_power.amount)) checks='insufficient_buying_power';
       if (side==='sell') {
         if (units(fee.amount)>=gross) return invalid;
-        if (shareUnits(qty)>shareUnits(available_shares)) checks='insufficient_shares';
+        if (shareUnits(qty)>shareUnits(available_shares ?? position_qty)) checks='insufficient_shares';
       }
       if (step==='estimate') return {review:{...quote,checks}};
       if (checks!=='passed') return invalid;
       return confirm(submit[0],quote,panel,fields[0]);
     }
     if (step==='side') {
+      if (order.compatibility) return invalid;
       if (!headings.includes(symbol) || find(root,'form').length ||
           /\b(close position|short sell|instant order|one.click trading)\b/i.test(text(root))) return false;
       const opener=action(side==='buy' ? /^Buy$/i : /^Sell$/i);
@@ -420,7 +523,8 @@ export async function reviewTicket(page, order, previewOnly=false) {
   let stage;
   const wait = step => {
     stage=step;
-    return page.waitForFunction(inspect,{step,order},{polling:150,timeout:step==='search' ? 25000 : 10000});
+    const timeout=step==='search' ? 25000 : ['inlineSide','inlineMode'].includes(step) ? 3500 : 10000;
+    return page.waitForFunction(inspect,{step,order},{polling:150,timeout});
   };
   async function act(step, fill) {
     const handle=await wait(step);
@@ -447,10 +551,11 @@ export async function reviewTicket(page, order, previewOnly=false) {
         }
         await el.fill(fill,{timeout:3000});
         if (await el.inputValue()!==fill) throw new Blocked('order_unverified');
-      } else if (['select','side','inlineSide'].includes(step)) {
+      } else if (['select','side','inlineSide','inlineMode','inlineChoice'].includes(step)) {
         await el.scrollIntoViewIfNeeded({timeout:3000});
         const result=await page.evaluate(inspect,{step,order,original:handle});
-        if (!result?.clicked) throw new Blocked('order_unverified');
+        if (step==='inlineChoice' && result?.radio) await el.click({timeout:3000});
+        else if (!result?.clicked) throw new Blocked('order_unverified');
       } else {
         if (await el.evaluate(button=>!!button.form || button.matches('[form]') || !!button.closest('form'))) {
           throw new Blocked('order_unverified');
@@ -476,6 +581,16 @@ export async function reviewTicket(page, order, previewOnly=false) {
       await act('search',order.symbol);
       await act('instrument');
       if (await act('side')==='inline') {
+        if (previewOnly && order.compatibility) {
+          const report=await page.evaluate(inspect,{step:'layout',order});
+          if (!report?.layout) throw new Blocked('order_unverified');
+          if (Object.values(report.layout).every(Boolean) && await act('inlineMode')!=='ready') {
+            const menu=await wait('inlineChoice');
+            try { Object.assign(report.layout,(await menu.jsonValue()).layout ?? {share_option:false}); }
+            finally { await menu.dispose(); }
+          }
+          return report;
+        }
         inline=true;
         await act('inlineSide');
         if (await act('inlineMode')!=='ready') await act('inlineChoice');
@@ -524,6 +639,10 @@ export async function reviewTicket(page, order, previewOnly=false) {
     }};
   } catch (error) {
     if (previewOnly && error instanceof Blocked && error.message==='trade_sell_unavailable') throw error;
+    if (previewOnly && ['inlineSide','inlineMode'].includes(stage) && error.name==='TimeoutError' && order.side==='sell') {
+      const result=await page.evaluate(inspect,{step:stage,order,diagnose:true}).catch(()=>null);
+      if (result?.missing==='sell') throw new Blocked('trade_sell_unavailable');
+    }
     if (previewOnly && stage==='estimate' && error.name==='TimeoutError') {
       // One read of the same ticket. Never retry a user action or return page text.
       const result=await page.evaluate(inspect,{step:'estimate',order,diagnose:true}).catch(()=>null);

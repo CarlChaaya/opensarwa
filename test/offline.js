@@ -274,6 +274,7 @@ async function fixture(context,options) {
             .replace('Estimated number of shares','Estimated value')
             .replace('String(Number(e.target.value)/100)',()=>"'$'+(Number(e.target.value)*100).toFixed(2)");
           const plain='role="tab" id="sell" aria-selected="false"';
+          if (kind==='subcent') views['/trade']=views['/trade'].replace('toFixed(2)','toFixed(3)');
           if (kind==='filled') views['/trade']=views['/trade']
             .replace('<span>Quantity</span><span>0.2</span>','<span>Quantity</span><span>0.200001234</span>')
             .replace('<span>Status</span><span>Pending</span>', '<span>Status</span><span>Filled</span></div><div><span>Filled quantity</span><span>0.200001234</span></div><div><span>Average fill price</span><span>$100.00</span>');

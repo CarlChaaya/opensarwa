@@ -38,6 +38,22 @@ test('trade compatibility reports timing and recognized controls without returni
   assert.doesNotMatch(JSON.stringify(history.result),/XYZ|venue|100\.00|PRIVATE/);
 });
 
+test('ticket diagnostics reveal only layout checks and never enter an amount or change sides',async t=>{
+  const {run,setup,events,home}=fixture(t);
+  const args=['doctor','--trade','XYZ'];
+  assert.equal((await run(args)).result.reason,'permission_required');
+  await setup();
+  const prior=events().length;
+  const {result}=await run(args,'',{TEST_TICKET:'inline'});
+  assert.equal(result.status,'checked');
+  assert.equal(result.ticket.disabled_action,true);
+  assert.ok(Object.values(result.ticket).every(v=>typeof v==='boolean'));
+  assert.doesNotMatch(JSON.stringify(result),/XYZ|PRIVATE|100\.00|venue|\$/);
+  assert.equal(events().slice(prior).split('\n').filter(x=>x==='click').length,1);
+  assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
+  assert.equal((await run(['doctor','--trade','XYZ!'])).result.reason,'invalid_arguments');
+});
+
 test('the login dialog distinguishes connecting from confirming an order',()=>{
   const dialog=readFileSync('src/confirm.swift','utf8');
   assert.match(dialog,/Each real order or cancellation requires separate confirmation/);
@@ -98,6 +114,17 @@ function fixture(t) {
   }
   return {run,env,setup,prefix,home,events:()=>readFileSync(log,'utf8')};
 }
+
+test('sell previews preserve sub-cent trade estimates and subtract the fee at the displayed precision',async t=>{
+  const {run,setup}=fixture(t);
+  await setup();
+  const {result}=await run(['trade','preview','XYZ','--side','sell','--qty','0.12345'],'',
+    {TEST_TICKET:'inline',TEST_SHARES:'subcent'});
+  assert.equal(result.data?.submitted,false);
+  assert.equal(result.data.estimated_value.amount,'12.345');
+  assert.equal(result.data.estimated_total.amount,'11.345');
+  assert.equal(result.data.fee.amount,'1.00');
+});
 
 test('direct order operations bind to the authorized account and reject permission flags',async()=>{
   const {tradeOperations}=await import('../src/execution.js');

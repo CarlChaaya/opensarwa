@@ -48,6 +48,14 @@ test('offline package contains only distribution files and runs outside the sour
   assert.ok(security.includes('doctor --trade'));
   assert.ok(security.includes('order_uncertain'));
   assert.ok(security.includes('filled_qty') && security.includes('average_fill_price'));
+  for (const guide of [readme,security]) {
+    for (const term of ['trade_sell_unavailable','position_qty','available_shares','market_status','Buy SYMBOL']) {
+      assert.ok(guide.includes(term), 'Missing ticket guidance for '+term);
+    }
+    assert.match(guide,/market_status.{0,80}open.{0,20}closed/i);
+    assert.doesNotMatch(guide,/A sell requires a verified available share count/);
+  }
+  assert.ok(readme.includes('opensarwa trade preview SYMBOL --side sell --qty '));
   const direct=readme.split('## Direct live trading')[1]?.split('## Paper trading')[0];
   assert.ok(direct,'Give direct live orders their own opt-in instructions.');
   assert.doesNotMatch(quickStart,/opensarwa (?:login --live|live (?:submit|cancel))|config \w+ --live/);

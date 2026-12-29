@@ -32,6 +32,10 @@ Order drafts are local calculations. They do not open a browser, access an accou
 
 **Real order submission and cancellation have not been verified with the broker.** Only use these experimental features if your agreement permits automated trading. Both modes use the saved browser session and require one approved USD Trade account. A preview enters order terms and stops before submission. The website can change. Unknown controls must stop the operation. An on-page Buy or Sell button may itself place an order.
 
+On supported tickets, a paired Buy/Sell switch can select Sell while the entered size is zero and the separate `Buy SYMBOL` action is disabled. A missing or inactive selector may trigger `trade_sell_unavailable`. This can happen without a holding. An ambiguous control must remain untouched.
+
+`position_qty` is the position displayed on the ticket. It gives no assurance about reserved shares or how much can be sold. `available_shares` requires an explicit available quantity. Optional `market_status` reports `open` or `closed` only when shown. A market order after close can queue for the next market open. A successful preview cannot confirm execution.
+
 ### Supervised trading
 
 `trade submit` and `trade cancel` ask for a local confirmation each time. A second review requires a second confirmation. The terminal and `createTradingClient()` require an interactive operator. The separate `mcp --trade` mode uses a native Mac prompt for writes. An agent cannot supply approval in a tool argument. These prompts remain in place for the supervised client even when direct trading is enabled.

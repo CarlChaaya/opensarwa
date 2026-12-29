@@ -50,6 +50,8 @@ export function table(data) {
       '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
       (data.order.side==='buy'?'\nEstimated cost including fee  ':'\nEstimated proceeds after fee  ')+display(data.estimated_total)+
       '\nTicket checks  '+data.checks.replaceAll('_',' ')+
+      (data.market_status ? '\nMarket  '+data.market_status : '')+
+      (data.position_qty ? '\nPosition  '+data.position_qty+' shares'+(data.available_shares?'':' · Available shares unverified.') : '')+
       (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares : '')+
       (data.price ? '\nPrice  '+display(data.price) : '')+
       (data.buying_power ? '\nBuying power  '+display(data.buying_power) : '')+

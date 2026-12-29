@@ -15,7 +15,7 @@ export const explanations = {
   trade_search_unavailable: 'Trade search did not accept the ticker. No order was sent.',
   trade_asset_unverified: 'Could not verify exactly one matching stock or ETF in Sarwa search. No order was sent.',
   trade_ticket_unavailable: 'The asset page did not show a supported ticket for that symbol and order type. No order was sent.',
-  trade_sell_unavailable: 'No enabled Sell selector was visible on this ticket. Check the position and tradable quantity in Sarwa. No order was sent.',
+  trade_sell_unavailable: 'Sell is missing or inactive for this ticket. Check the position and tradable quantity in Sarwa. No order was sent.',
   trade_side_unverified: 'The side control could not be verified as a selector. OpenSarwa stopped before pressing it. No order was sent.',
   trade_units_unverified: 'The selected side did not expose a verified choice of shares or dollars. No order was sent.',
   trade_amount_unverified: 'Could not verify the entered amount in the Trade ticket. No order was sent.',

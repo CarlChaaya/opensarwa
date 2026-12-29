@@ -20,10 +20,10 @@ OpenSarwa is independent of Sarwa. It runs on your computer and uses the English
 
 **1. Install OpenSarwa.** On macOS or Linux, install [Node.js LTS](https://nodejs.org/en/download) version 22.12 or newer. Open Terminal. On a Mac, press **⌘ Space** and type **Terminal**.
 
-Paste this command and press Return to install [OpenSarwa 0.4.0-rc.16](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.16) from GitHub.
+Paste this command and press Return to install [OpenSarwa 0.4.0-rc.17](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.17) from GitHub.
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.16/opensarwa-0.4.0-rc.16.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.17/opensarwa-0.4.0-rc.17.tgz
 ```
 
 Run `opensarwa demo` to try fictional accounts without signing in. If you’re upgrading, check `opensarwa --version` and skip to [step 3](#check-balances) while your saved login is valid.
@@ -31,10 +31,10 @@ Run `opensarwa demo` to try fictional accounts without signing in. If you’re u
 <details>
 <summary>Already downloaded the file?</summary>
 
-If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.16) includes checksums and build verification instructions.
+If you saved the compressed package in Downloads, use this command. The [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.17) includes checksums and build verification instructions.
 
 ```sh
-npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.16.tgz
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.17.tgz
 ```
 
 </details>
@@ -198,6 +198,8 @@ opensarwa verify --saved
 
 For a Trade check, run `opensarwa doctor --trade`. It uses your saved session to check Trade holdings and the Orders screen. It reports compatibility and timing without displaying financial amounts or order IDs. It cannot establish whether a real order will succeed.
 
+To check a stock or ETF ticket, use `opensarwa doctor --trade SYMBOL` with its ticker. OpenSarwa checks the empty form and can open the order type menu. It leaves the side and size untouched.
+
 For a **one-time check** without saving a sign-in, use `opensarwa verify` instead. It asks for a new sign-in each time and leaves existing approval alone. On a Mac with Swift command line tools, `opensarwa verify --guided` displays prompts. **Check once** is the last click.
 
 The check reads holdings and recent activity together. It has a 90-second time limit after approval and prints no account numbers, balances or transactions. A temporary session closes automatically.
@@ -264,18 +266,26 @@ Use your saved login and one approved USD Trade account. A preview checks the ti
 opensarwa trade preview SYMBOL --side buy --notional 20
 ```
 
-Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. It checks the quote, fee and available funds or shares without submitting. The `checks` field reports the result. The `estimated_total` includes the fee for a buy or deducts it for a sale. A passed check is an estimate and gives no approval to trade. The price and share estimate may change before a fill.
+Replace `SYMBOL` with a ticker. Preview selects the only verified Trade account and defaults to a market order. The `checks` field reports the ticket checks. The `estimated_total` includes the fee for a buy or deducts it for a sale. Prices and share estimates can change before a fill.
+
+When the ticket shows market hours, `market_status` is `open` or `closed`. An absent field means the status is unknown. A market order placed after close may [queue for the next market open](https://help.sarwa.co/hc/en-us/articles/4706615831325-How-do-I-place-an-order).
 
 | What you want | What to expect |
 | --- | --- |
 | Buy an amount in USD | Use `--side buy --notional 20`. Check the fee and total cost. |
-| Buy or sell by share count | Use `--side buy --qty 2` or `--side sell --qty 2`. A sell requires a verified available share count. |
+| Buy or sell by share count | Use `--qty` with the number of shares you intend to trade. Sales require a share quantity. |
 | Limit the price | Use `--type limit --qty SHARES --limit-price PRICE`. A separate review screen must show the symbol, side, shares and limit. OpenSarwa stops if the website lacks this flow. |
 | Check status | Use the order ID from Sarwa. An accepted or pending order may still change. |
 
-OpenSarwa supports the on-page dollar ticket. Other share units require a matching ticket or clearly identified tabs and menus. A missing control or an unsupported layout stops the command.
+**Preview a sale by shares.** Replace `SYMBOL` with the ticker of a holding and choose your own quantity. This example previews half a share and sends no order.
 
-**Before relying on a sale**, check that Sarwa exposes a separate Sell selector and a share quantity field. If you see `trade_side_unverified`, OpenSarwa could not distinguish a selector from a button that might place an order. It stopped without pressing it. A working buy preview cannot establish that a sale will work.
+```sh
+opensarwa trade preview SYMBOL --side sell --qty 0.5
+```
+
+- **Position and availability.** `position_qty` is the holding shown under **Positions**. It does not establish how many shares are reserved or available to sell. `available_shares` appears only when Sarwa explicitly shows a tradable quantity. Check availability in Sarwa before selling.
+- **Choosing Sell.** On supported tickets, OpenSarwa can use a paired Buy/Sell switch while the size is zero and a separate `Buy SYMBOL` action is disabled. If the switch is missing or inactive, you may see `trade_sell_unavailable`. Sell may stay inactive without a holding.
+- **Unrecognized controls.** `trade_side_unverified` means OpenSarwa could not safely distinguish the selector from an order action. It stops before pressing the ambiguous control. A successful buy preview cannot establish that a sale will work.
 
 Supervised share quantities support up to nine decimal places when the website preserves them exactly. A verified broker receipt can include `filled_qty` and `average_fill_price` when Sarwa displays them. The quantity of a completed purchase can differ from the preview. Never use an estimate, an account balance change or a pre-existing holding to size a follow-up sale. Check the final order status and exact fill in Sarwa.
 
@@ -455,7 +465,7 @@ To uninstall, disconnect first, remove agent settings, then run `npm uninstall -
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.16/opensarwa-0.4.0-rc.16.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.17/opensarwa-0.4.0-rc.17.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -554,7 +564,7 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.16.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
+The last command creates `opensarwa-0.4.0-rc.17.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. Contribute synthetic regression tests only. Never include real account data, session material, browser logs or captures.
 
 </details>
 

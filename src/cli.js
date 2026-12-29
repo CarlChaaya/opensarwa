@@ -23,7 +23,7 @@ const help = `OpenSarwa · Sarwa access for people, scripts and agents
   opensarwa positions list     Check holdings and reconciliation
   opensarwa activities list    Read recent activity
   opensarwa verify --saved     Check access without displaying balances
-  opensarwa doctor --trade     Check Trade, Orders and loading times
+  opensarwa doctor --trade     Check Trade and Orders, or add a ticker to check an empty ticket
   opensarwa disconnect         Remove the local session
 
   opensarwa config --help      Connect an agent
@@ -98,6 +98,7 @@ function usage(op,paper) {
 
 async function dispatch(args) {
   if (args.length===2 && args[0]==='doctor' && args[1]==='--trade') return checkTrade();
+  if (args.length===3 && args[0]==='doctor' && args[1]==='--trade' && !args[2].startsWith('-')) return checkTrade(args[2]);
   if (args[0] === 'config' && (args.length === 2 || args.length === 3)) return clientConfig(args[1],args[2]);
   if (args[0] === 'browser' && args[1] === 'install' &&
       (args.length === 2 || (args.length === 3 && args[2] === '--dry-run'))) return installBrowser(args.length === 3);

@@ -70,6 +70,9 @@ function summary(o,r) {
   ];
   const size=o.qty ? o.qty+' shares' : o.notional+' USD';
   const quoted=[];
+  if (r.market_status) quoted.push('Market '+r.market_status+(r.market_status==='closed'?' · Execution may be delayed.':''));
+  if (r.position_qty) quoted.push('Position '+r.position_qty+' shares'+
+    (r.available_shares ? ' · Shares available '+r.available_shares : ' · Available shares unverified.'));
   if (r.price) {
     const buying=o.side==='buy';
     quoted.push('Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
@@ -179,6 +182,8 @@ export function tradeOperations(mode='trade') {
     description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. The single Trade account is selected automatically. Never submits.',
     data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,fee:money,estimated_shares:decimal.optional(),
       checks:z.enum(['passed','insufficient_buying_power','insufficient_shares']),
+      market_status:z.enum(['open','closed']).optional(),
+      position_qty:shares.optional().describe('Displayed holding. Some shares may be reserved.'),
       buying_power:money.optional(),available_shares:decimal.optional(),price:money.optional(),submitted:z.literal(false)}),
     execute:args=>withTradeSession(args.account,open=>open(async (page,validate,account)=>{
       const {review}=await reviewTicket(page,args,true);
@@ -245,7 +250,16 @@ export function createTradingClient(mode='trade') {
 
 // Operator diagnostics return only counters and fixed states. Never open a
 // specific order, log an account value, or initiate a sign-in here.
-export function checkTrade() {
+export function checkTrade(ticker) {
+  if (ticker!==undefined) {
+    const symbol=params.shape.symbol.safeParse(ticker);
+    if (!symbol.success) throw new Blocked('invalid_arguments');
+    return withTradeSession(undefined,open=>open(async (page,validate)=>{
+      const result=await reviewTicket(page,{symbol:symbol.data,type:'market',side:'buy',compatibility:true},true);
+      validate();
+      return {status:'checked',ticket:result.layout};
+    }));
+  }
   return withTradeSession(undefined,open=>open(async (page,validate,_,info)=>{
     const {balance,earnings,start,ready,document,navigation}=info;
     const view=await readTrade(page,12000,false,balance,earnings);
