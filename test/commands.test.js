@@ -1212,8 +1212,8 @@ test('an unreadable Invest section is named in every output without hiding the o
   } finally {await command(['disconnect']);}
 });
 
-test('older Invest activity is available through the CLI and MCP, and says whether it is complete',async()=>{
-  const fixture={TEST_PAGE:'combined',TEST_INVEST_HISTORY:'1'};
+test('older Invest and Trade activity is available through the CLI and MCP, and says whether it is complete',async()=>{
+  const fixture={TEST_PAGE:'combined',TEST_INVEST_HISTORY:'1',TEST_TRADE_HISTORY:'1'};
   await command(['login'],fixture);
   const client=new Client({name:'history',version:'1'});
   try {
@@ -1224,15 +1224,16 @@ test('older Invest activity is available through the CLI and MCP, and says wheth
     assert.equal(invest.activity.at(-1).date,since);
     assert.equal(invest.coverage.complete,true);
     assert.equal(invest.coverage.truncated,false);
-    assert.equal(trade.coverage.complete,false);
-    assert.ok(trade.activity.length);
-    assert.match(table(result.data),/Complete for these dates[^]*Incomplete history/);
+    assert.deepEqual(trade.activity.map(row=>row.date),historyDates.slice(0,51));
+    assert.equal(trade.coverage.complete,true);
+    assert.match(table(result.data),/Complete for these dates[^]*Complete for these dates/);
 
     await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...fixture}}));
     await client.listTools();
     const call=async args=>(await client.callTool({name:'sarwa_list_activities',arguments:{account:invest.id,...args}})).structuredContent.data;
     const recent=await call({});
     assert.equal(recent.accounts[0].coverage.complete,false);
+    assert.match(table(recent),/Incomplete history/);
     // Recent rows already in memory can never stand in for the full history.
     const all=await call({history:true,limit:60});
     assert.equal(all.freshness.cached,false);
@@ -1241,4 +1242,17 @@ test('older Invest activity is available through the CLI and MCP, and says wheth
     assert.deepEqual([all.accounts[0].coverage.complete,all.accounts[0].coverage.truncated],[true,true]);
     assert.doesNotMatch(JSON.stringify(all),/PRIVATE|TEST|accountNumber/);
   } finally {await client.close();await command(['disconnect']);}
+});
+
+test('Trade activity that does not load is read again for history, and otherwise named as unread',async()=>{
+  const fixture={TEST_PAGE:'cards',TEST_TRADE_HISTORY:'1'};
+  await command(['login'],fixture);
+  try {
+    const [again]=(await command(['activities','list','--history'],{...fixture,TEST_TRADE_MISSING:'once'})).data.accounts;
+    assert.deepEqual([again.activity.length,again.coverage.complete,again.issues],[historyDates.length,true,undefined]);
+    const {data}=await command(['activities','list'],{...fixture,TEST_TRADE_MISSING:'always'});
+    assert.equal(data.accounts[0].activity,null);
+    assert.deepEqual(data.accounts[0].issues,[{section:'activity',stage:'activity_rows',reason:'panel_timeout'}]);
+    assert.match(table(data),/Could not read/);
+  } finally {await command(['disconnect']);}
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { readActivity } from '../src/activity.js';
-import { loading, renderTimeout } from './fixtures.js';
+import { historyDates, loading, renderTimeout, tradeHistory } from './fixtures.js';
 
 const address = 'https://www.sarwa.co/trade/transactions';
 let browser, page;
@@ -137,4 +137,47 @@ test('placeholder rows are not reported as unsupported while the real rows are s
   const report = await readActivity(page, renderTimeout, true);
   assert.equal(report.rows?.length, 1);
   assert.equal(report.unsupported, 0);
+});
+
+test('a dividend taken back keeps its minus sign, while other credits must be positive', async () => {
+  await page.goto(address);
+  const rows = await read(dividend + dividend.replace('+$0.01','-$0.01'));
+  assert.deepEqual(rows.map(r => r.amount.amount),['0.01','-0.01']);
+  assert.equal(await read(row('01/10/2026 10:33','Cash deposit','-','-','-$5.00')),null);
+});
+
+async function history(options, since) {
+  await page.goto(address);
+  await page.setContent(tradeHistory(options));
+  return readActivity(page,renderTimeout,true,{since});
+}
+
+test('older Trade activity loads page by page until the end note', async () => {
+  const report = await history();
+  assert.deepEqual(report.rows.map(r => r.date),historyDates);
+  assert.deepEqual([report.observed,report.unsupported,report.complete],[120,0,true]);
+  await page.setContent(tradeHistory());
+  const recent = await readActivity(page,renderTimeout,true);
+  assert.equal(recent.rows.length,25);
+  assert.equal(recent.complete,undefined);
+});
+
+test('a start date stops older Trade activity early without missing a row in range', async () => {
+  const since = historyDates[40], report = await history({},since);
+  assert.deepEqual(report.rows.map(r => r.date).filter(date => date >= since),historyDates.slice(0,41));
+  assert.ok(report.rows.length < 120);
+  assert.equal(report.complete,true);
+});
+
+test('Trade history that stalls or lacks its end note is not complete', async () => {
+  for (const options of [{stall:50},{ending:false}]) {
+    const report = await history(options);
+    assert.deepEqual(report.rows.map(r => r.date),historyDates.slice(0,report.rows.length));
+    assert.equal(report.complete,false);
+  }
+});
+
+test('Trade history is rejected if the page removes rows already read', async () => {
+  const report = await history({drop:true});
+  assert.deepEqual([report.rows,report.unsettled],[null,true]);
 });

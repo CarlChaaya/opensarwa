@@ -117,7 +117,7 @@ const count = z.int().nonnegative();
 const maxRows = 1000;
 const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),
   limit:z.int().min(1).max(maxRows).optional().describe('Rows per account. Default 50, or 1000 with history.'),
-  history:z.boolean().optional().describe('Scroll back through older Invest activity, as far as "from" if given. Slower. Trade still returns recent activity only.')};
+  history:z.boolean().optional().describe('Scroll back through older Invest and Trade activity, as far as "from" if given. Slower.')};
 
 function matchingDates(rows,{from,to}) {
   return rows?.filter(row => {
@@ -142,7 +142,7 @@ function activityView(a, result, range) {
 }
 
 const activityCoverage=z.strictObject({
-  complete:z.boolean().describe('True only if every row in the requested dates was read, as shown by Sarwa. Needs history.'),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
+  complete:z.boolean().describe('True only if every row in the requested dates was read and recognized. Needs history.'),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
   ambiguous:count.nullable(),truncated:z.boolean().nullable()
 });
 const activityRows=z.array(activity).max(maxRows).nullable();

@@ -34,7 +34,7 @@ These commands display private information. Use `opensarwa review` to compare it
 
 The Home total is shown only when the visible balances reconcile. It can include joint accounts and different valuation times. Cash is already part of account value. Buying power, unsettled funds and [cash available to withdraw](https://help.sarwa.co/hc/en-us/articles/4410507848721-Why-is-my-Available-to-Withdraw-balance-less-than-my-cash-balance) have different meanings.
 
-Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest activity. OpenSarwa cannot establish a complete Trade ledger, live open orders or historical portfolio performance from those views.
+Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest and Trade activity. OpenSarwa cannot establish live open orders or historical portfolio performance from those views.
 
 ## Check the connection without displaying amounts
 
@@ -54,7 +54,7 @@ The check reads holdings and recent activity together. It has a 90-second time l
 
 In JSON output, `checked` means the check ran. Look for `matched` or `matched_after_refresh` for holdings. Review `mismatch`, `balance_changed` and `insufficient_evidence` privately before relying on a breakdown. A late timeout can return `incomplete` with the last completed checks and a nonzero exit code. Treat the breakdown as unverified.
 
-**When part of Invest can't be read,** the account carries `issues`. Holdings and activity are read separately, so one can fail while the other still works. Each issue has a `section` (`account`, `positions` or `activity`), the `stage` where the read stopped and a `reason`. These are fixed codes with no amounts, names or page text. The values in that section are unknown, not empty. The same `issues` appear in `verify`, portfolio, cash, holdings, activity and account results. A result with issues is never reused from memory.
+**When part of an account can't be read,** the account carries `issues`. This covers Invest, and activity in Trade. Holdings and activity are read separately, so one can fail while the other still works. Each issue has a `section` (`account`, `positions` or `activity`), the `stage` where the read stopped and a `reason`. These are fixed codes with no amounts, names or page text. The values in that section are unknown, not empty. The same `issues` appear in `verify`, portfolio, cash, holdings, activity and account results. A result with issues is never reused from memory.
 
 | Reason | What happened |
 | --- | --- |
@@ -147,12 +147,12 @@ When Trade supplies the comparison figure, `home_balance` preserves the Home val
 
 Activity dates are inclusive as displayed, with no assumed timezone. Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD` and `--limit` from 1 to 1000 per account (default 50, or 1000 with `--history`). Coverage reports observed, accepted, ambiguous and unsupported rows before filtering. An empty array means no recognized rows matched the filter. Never automatically deduplicate identical trades.
 
-**Older Invest activity.** Add `--history`, or `history: true` in Node.js or MCP, to scroll back through Sarwa's Invest list. Add `--from` to stop at a date, which is faster. A long list can take a minute or more, so allow at least four minutes per tool call.
+**Older activity.** Add `--history`, or `history: true` in Node.js or MCP, to scroll back through Sarwa's Invest and Trade lists. Add `--from` to stop at a date, which is faster. A long list can take a minute or more, so allow at least four minutes per tool call.
 
-- `coverage.complete` is `true` only if every row in the requested dates was read, down to Sarwa's own end-of-list note. If time runs out, you get the newest rows with `complete: false`.
+- `coverage.complete` is `true` only if every row back to `--from`, or to Sarwa's own end-of-list note, was read and recognized. If time runs out, you get the newest rows with `complete: false`.
 - `coverage.truncated` is separate. It means more rows matched than `--limit` allows. Narrow the dates to see the rest.
-- Sarwa removes rows from the page while scrolling. OpenSarwa joins the pieces by date and requires the overlap to be identical. If the pieces disagree, activity is `null` with an entry in `issues`.
-- Trade still returns recent activity only, with `complete: false`.
+- OpenSarwa checks that rows it already read stay the same while older ones load. If they change, activity is `null` with an entry in `issues`. Try again.
+- A negative `Dividend` in Trade is one Sarwa took back.
 
 Use `createPaperClient({persistent:true})` for the CLI's simulation. The client provides `listAccounts`, `getAccount`, `listPositions`, `listActivities`, `getPortfolioHistory`, `previewOrder`, `submitOrder`, `getOrder`, `listOrders`, `replaceOrder`, `cancelOrder` and `advanceMarket`. Use `client_order_id` for submissions and `id` for lookups. A replacement needs a new ID and the remaining quantity. Reusing an ID with different instructions produces `order_conflict`. Inspect the returned order status, including rejections.
 

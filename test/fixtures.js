@@ -161,3 +161,28 @@ function form(side,mode) {
   };
 }
 </script>`;
+
+// Like the site, the Trade list adds a page of rows at the end after each
+// scroll and shows its end note only once everything is loaded.
+export const tradeHistory = (options={}) => '<main><div>Transactions</div><div id="list" style="height:200px;overflow:auto"></div></main><script>(' +
+  (({dates,size,ending,stall,drop}) => {
+    const row=cells=>'<div style="height:30px">'+cells.map(cell=>'<div style="display:inline-block">'+cell+'</div>').join('')+'</div>';
+    const rows=dates.map((date,i)=>{
+      const [y,m,d]=date.split('-').map(Number);
+      return row([m+'/'+d+'/'+y%100+' 09:07',...(i%5 ? ['XYZ Dividend','-','-',(i%2?'+':'-')+'$'+(i+1)+'.20'] : ['Buy XYZ','$2.00','1 share','-$2.00'])]);
+    });
+    const list=document.querySelector('#list');
+    let shown=size, waiting=false;
+    const render=()=>{
+      const at=list.scrollTop;
+      list.innerHTML=row(['Time','Activity Type','Price','Amount','Total Cost/Credit'])+rows.slice(drop && shown>size*2?size:0,shown).join('')+
+        (ending && shown>=rows.length?'<div>All records loaded.</div>':'');
+      list.scrollTop=at;
+    };
+    list.onscroll=()=>{
+      if (waiting || shown>=(stall ?? rows.length) || list.scrollTop+list.clientHeight<list.scrollHeight-60) return;
+      waiting=true;
+      setTimeout(()=>{shown=Math.min(rows.length,shown+size);waiting=false;render()},300);
+    };
+    render();
+  }).toString() + ')(' + JSON.stringify({dates:historyDates,size:25,ending:true,...options}) + ');</script>';

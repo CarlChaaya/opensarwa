@@ -66,7 +66,7 @@ For shares use --qty. Market is the default. For a limit add --type limit --limi
 If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
   positions:'opensarwa positions list [--account <account-id>]\nVisible holdings and cash, checked against the account balance.',
-  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-1000>] [--history]\nRecent visible activity. Add --history to scroll back through older Invest activity, as far as --from if given.',
+  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-1000>] [--history]\nRecent visible activity. Add --history to scroll back through older Invest and Trade activity, as far as --from if given.',
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
   verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',

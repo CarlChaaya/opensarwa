@@ -6,7 +6,7 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
-import { account, dashboard, investHistory, investHome, orderPage, section } from './fixtures.js';
+import { account, dashboard, investHistory, investHome, orderPage, section, tradeHistory } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
@@ -431,6 +431,10 @@ async function fixture(context,options) {
       if (process.env.TEST_PAGE === 'overview') {
         views['/home'] = views['/home'].replace('$51.00', process.env.TEST_MISMATCH ? '$62.00' : '$61.00') +
           '<button onclick="location.reload()"><h3>PRIVATE</h3> Risk 3/7 Account Balance Earnings $10.00 0% $0.00</button>';
+      }
+      if (process.env.TEST_TRADE_HISTORY) views['/trade/transactions'] = tradeHistory();
+      if (process.env.TEST_TRADE_MISSING === 'always' || (process.env.TEST_TRADE_MISSING === 'once' && overviews < 2)) {
+        views['/trade/transactions'] = '<main>PRIVATE</main>';
       }
       if (process.env.TEST_PAGE === 'combined') {
         views['/home'] = (process.env.TEST_INVEST_HISTORY ? investHistory() : investHome).replace('$250.00','$301.00').replace('$25.00','$26.00') +

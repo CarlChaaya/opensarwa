@@ -1,11 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Blocked } from './values.js';
+import { historyTime } from './activity.js';
 import { investButton } from './dashboard.js';
 import { dateGroups, investActivity, investHistory, investPositions, joinGroups } from './invest.js';
 
 const detail = '/home/invest/account-detail';
 const portfolio = '/home/invest/portfolio-detail';
-const historyTime = 60_000;
 
 // Sarwa has labelled these tabs both ways. Accept only these exact names.
 const tabs = {

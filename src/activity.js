@@ -2,6 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Blocked } from './values.js';
 
 const address = 'https://www.sarwa.co/trade/transactions';
+// Longest time spent loading older rows of one account.
+export const historyTime = 60_000;
 
 // Keep unrecognized text, links and identifiers inside the page.
 function activity(expected) {
@@ -50,8 +52,9 @@ function activity(expected) {
     const kind = trade ? trade[1] : dividend ? 'Dividend' : label === 'Cash deposit' ? 'Deposit' :
       ['Interest', 'Reward'].find(name => name === label);
     if (!kind) continue;
+    // Sarwa shows a dividend it takes back with a minus sign.
     const cost = /^([+-])\s*\$\s*([\d,.]+)$/.exec(total);
-    if (!cost || !decimal(cost[2]) || (cost[1] === '-') !== (kind === 'Buy')) continue;
+    if (!cost || !decimal(cost[2]) || (kind !== 'Dividend' && (cost[1] === '-') !== (kind === 'Buy'))) continue;
     const amount = usd((cost[1] === '-' ? '-' : '') + decimal(cost[2]));
     const item = { date, time: stamp[4], kind, amount, status: 'unknown' };
     if (trade) {
@@ -81,12 +84,53 @@ function activity(expected) {
   return { rows: result, observed, unsupported };
 }
 
+// Scroll the list to its end so that the site adds the next rows. Returns
+// whether the site says that nothing older is left.
+function scroll({expected, nudge}) {
+  if (location.href !== expected) return false;
+  const visible = el => el.checkVisibility({ opacityProperty:true, visibilityProperty:true }) && el.getClientRects().length;
+  const leaves = [...document.querySelectorAll('body *')].filter(el => !el.childElementCount && visible(el));
+  let list = leaves.findLast(el => /^\d{1,2}\/\d{1,2}\/\d{2,4} \d{2}:\d{2}$/.test(el.textContent.trim()));
+  while (list && !(list.scrollHeight > list.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(list).overflowY))) {
+    list = list.parentElement;
+  }
+  // A small move back makes a stalled list load again.
+  if (list) list.scrollTop = list.scrollHeight - (nudge ? 1.5*list.clientHeight : 0);
+  return leaves.some(el => (!list || list.contains(el)) && /^All records loaded\.?$/.test(el.textContent.trim()));
+}
+
+// Load older rows, back to "since" if given. The site only adds rows at the
+// end, so everything already read must stay in place. Otherwise a row could be
+// lost unnoticed. Running out of time keeps the newest rows.
+async function older(page, report, since) {
+  const end = performance.now() + historyTime;
+  const plain = rows => (rows ?? []).map(({indistinguishable,...row}) => JSON.stringify(row));
+  const finish = complete => ({...report,complete:complete && report.unsupported === 0});
+  for (let idle = 0, ended = false; performance.now() < end; await delay(250)) {
+    const dates = (report.rows ?? []).map(row => row.date);
+    if (since && dates.at(-1) < since && dates.every((date,i) => !i || date <= dates[i - 1])) return finish(true);
+    if (idle >= (ended ? 2 : 16)) return finish(ended);
+    ended = await page.evaluate(scroll, { expected:address,nudge:idle % 4 === 3 });
+    const next = await page.evaluate(activity, address);
+    checkAddress(page);
+    if (next.error) throw new Blocked(next.error);
+    if (!next || next.observed === report.observed) { idle++; continue; }
+    const known = plain(report.rows), rows = plain(next.rows);
+    if (next.observed < report.observed || !known.every((row,i) => row === rows[i])) {
+      return {...report,rows:null,complete:false,unsettled:true};
+    }
+    report = next;
+    idle = 0;
+  }
+  return finish(false);
+}
+
 function checkAddress(page) {
   if (/^https:\/\/www\.sarwa\.co\/login(?:[/?#]|$)/.test(page.url())) throw new Blocked('sign_in_required');
   if (page.url() !== address) throw new Blocked('unverified_address');
 }
 
-export async function readActivity(page, timeout = 12_000, report = false) {
+export async function readActivity(page, timeout = 12_000, report = false, history) {
   checkAddress(page);
   let handle;
   try {
@@ -101,6 +145,7 @@ export async function readActivity(page, timeout = 12_000, report = false) {
     }
     checkAddress(page);
     if (result.error) throw new Blocked(result.error);
+    if (history) result = await older(page,result,history.since);
     return report ? result : result.rows;
   } catch (error) {
     checkAddress(page);

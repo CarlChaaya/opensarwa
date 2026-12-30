@@ -786,13 +786,25 @@ async function readApproved(page,state,scope,alias,options={}) {
         progress?.('Checking Trade activity.');
         // Opened directly, the page can load without the selected account.
         // Enter through Trade and wait until its account is on screen.
-        if (scope === 'activity') {
-          await section();
-          await readTrade(page,remaining(),true);
+        const open = async () => {
+          if (scope === 'activity') {
+            await section();
+            await readTrade(page,remaining(),true);
+          }
+          await section(true);
+          if (options.history) progress?.('Reading older Trade activity.');
+          return readActivity(page, remaining(), true, options.history);
+        };
+        let report = await open();
+        // A history read has time for one more try from the start.
+        if (!report && options.history) {
+          await returnHome(false);
+          report = await open();
         }
-        await section(true);
-        const report = await readActivity(page, remaining(), true);
         if (report?.rows?.length) trade.activity = report.rows;
+        if (report?.complete !== undefined) trade.activityComplete = report.complete;
+        const reason = !report ? 'panel_timeout' : report.unsettled && 'panel_unsettled';
+        if (reason && scope !== 'snapshot') trade.issues = [{section:'activity',stage:'activity_rows',reason}];
         if (scope !== 'snapshot') trade.activityReport = report;
       }
     }
