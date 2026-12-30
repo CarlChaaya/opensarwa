@@ -49,6 +49,11 @@ function missingLimits(a) {
 const checkLimits='Trade limits unavailable. Open Total Cash in Sarwa Trade for buying power and withdrawals.';
 
 export function table(data) {
+  if (data.points) {
+    const rows=data.points.map(({date,time,...values})=>({date:[date,time].filter(Boolean).join(' '),...values}));
+    return (data.symbol ? data.symbol+' price' : 'Trade account value')+' · '+data.period.toUpperCase()+'\n'+records(rows)+
+      '\n'+(data.symbol ? 'Prices' : 'Balance includes deposits. Values')+' as shown on Sarwa\'s chart. Retrieved '+data.retrieved_at;
+  }
   if (data.source==='sarwa_trade') {
     if (data.scope==='pending' && data.orders?.length===0) return 'No pending orders shown. This view excludes order history and recurring orders.';
     if (data.orders) return 'Sarwa Trade · Visible orders only\n'+records(data.orders)+'\nRefresh an order with opensarwa trade get --account '+data.account+' --id ORDER_ID';

@@ -186,3 +186,38 @@ export const tradeHistory = (options={}) => '<main><div>Transactions</div><div i
     };
     render();
   }).toString() + ')(' + JSON.stringify({dates:historyDates,size:25,ending:true,...options}) + ');</script>';
+
+// Sarwa draws a chart as a picture without text. Read-only fields follow the
+// pointer one frame late, on the price chart only while pressed. Another chart
+// is mounted below that one. Runs inside the page.
+export function drawChart({kind,points=60,conflict=false,cover=false,stuck=false,moving=false,loading=false,late=0}) {
+  if (late) return void setTimeout(()=>window.drawChart({kind,points}),late);
+  const price=kind==='price',names=price?['1D','1M','1Y','5Y']:['1W','1M','3M','YTD','1Y','ALL'];
+  const role=price?'radio':'tab',mark=price?'aria-checked':'aria-selected';
+  const field='<input readonly style="width:90px;height:16px;border:0">';
+  window.clicked=0;
+  const host=document.createElement('div');
+  host.style.cssText='position:fixed;top:0;right:0;width:600px';
+  document.body.append(host);
+  host.innerHTML=(price?'<section style="position:absolute;top:0;z-index:-1"><input readonly value="$999.00"><canvas width="500" height="150"></canvas></section>':'')+
+    '<div style="background:#fff;width:600px;height:600px"><div style="height:60px" id="fields">'+field.repeat(price?3:7)+'</div><canvas width="500" height="150" style="display:block"></canvas>'+
+    '<div role="'+(price?'radiogroup':'tablist')+'" '+(price?'aria-label="Chart period"':'')+'>'+names.map((name,i)=>'<div role="'+role+'" '+mark+'="'+!i+'" style="display:inline-block;width:50px">'+name+'</div>').join('')+'</div>'+
+    '<button onclick="window.clicked++">Buy XYZ</button></div>'+(cover?'<div style="position:fixed;inset:0;background:#fff"></div>':'');
+  const canvas=[...document.querySelectorAll('canvas')].at(-1),inputs=document.querySelectorAll('#fields input');
+  const months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  let down=false,tick=0;
+  const show=x=>{
+    const i=Math.round(x/500*(points-1)),d=new Date(Date.UTC(2026,0,5+i)),value=n=>'$'+n.toFixed(2);
+    const balance=value(100+i*1.25+(conflict&&x%2?1:0)+(moving&&i===points-1?++tick/100:0)),day=months[d.getUTCMonth()]+' '+d.getUTCDate()+', ';
+    const list=price?[balance,'1 (1%)',day.toUpperCase()+d.getUTCFullYear()+' ']:[balance,'$1.00','(1%)',day+'26',day+'26',balance,(i%2?'-':'')+'$'+i+'.50'];
+    requestAnimationFrame(()=>list.forEach((text,n)=>{inputs[n].value=stuck&&n===2+!price?'':text;}));
+  };
+  canvas.onmousedown=()=>{down=true;};window.onmouseup=()=>{down=false;};
+  canvas.onmousemove=e=>{if (down||!price) show(e.offsetX);};
+  for (const el of document.querySelectorAll('[role='+role+']')) el.onclick=()=>{
+    for (const other of document.querySelectorAll('[role='+role+']')) other.setAttribute(mark,String(other===el));
+    if (!loading) return;
+    const holder=document.createElement('button');holder.style.cssText='display:block;width:500px;height:150px';
+    canvas.replaceWith(holder);setTimeout(()=>holder.replaceWith(canvas),600);
+  };
+}

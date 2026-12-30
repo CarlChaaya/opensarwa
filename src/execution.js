@@ -8,6 +8,7 @@ import { decimal, id, input, money, operation } from './contracts.js';
 import { order } from './orders.js';
 import { macApproval, positionCheck, withTradeSession } from './session.js';
 import { readTrade } from './trade.js';
+import { pricePeriods, readChart } from './chart.js';
 import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
@@ -218,6 +219,20 @@ export function tradeOperations(mode='trade') {
       return {source:'sarwa_trade',symbol,...shown,retrieved_at:new Date().toISOString()};
     }),live)
   });
+  const history=operation({
+    command:prefix+'history',name:'sarwa_get_price_history',partial:false,
+    params:input({symbol:params.shape.symbol,period:z.enum(pricePeriods).default('1m'),account:id.optional()}),
+    description:'Get the USD prices on Sarwa\'s chart for one asset, oldest first. Points are intraday for 1d and 1w, daily for 1m and 3m, and weekly after that. Long periods can take a minute. Times appear as displayed, without a timezone. Not a feed for exact fills. Never enters an order.',
+    data:z.strictObject({source,symbol:order.shape.symbol,period:z.enum(pricePeriods),retrieved_at:z.iso.datetime(),
+      points:z.array(z.strictObject({date:z.iso.date().optional(),time:z.string().regex(/^\d\d:\d\d$/).optional(),price:money})).min(2).max(1000)}),
+    execute:({symbol,period,account})=>withTradeSession(account,open=>open(async (page,validate)=>{
+      await reviewTicket(page,{symbol,side:'buy',type:'market',quote:true},true);
+      validate();
+      const points=await readChart(page,'price',period);
+      validate();
+      return {source:'sarwa_trade',symbol,period,retrieved_at:new Date().toISOString(),points};
+    }),live)
+  });
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
@@ -281,7 +296,7 @@ export function tradeOperations(mode='trade') {
   });
   return [{...preview,method:'previewOrder'},{...place,method:'submitOrder',write:true},
     {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true},
-    {...quote,method:'getQuote'}];
+    {...quote,method:'getQuote'},{...history,method:'getPriceHistory'}];
 }
 
 export function createTradingClient(mode='trade') {

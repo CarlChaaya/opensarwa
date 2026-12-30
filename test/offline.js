@@ -6,7 +6,7 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
-import { account, dashboard, investHistory, investHome, orderPage, section, tradeHistory } from './fixtures.js';
+import { account, dashboard, drawChart, investHistory, investHome, orderPage, section, tradeHistory } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
@@ -510,6 +510,9 @@ async function fixture(context,options) {
           'const name=event.target.innerText;if(!pages[name])return;if(name==="Transactions")last=name;'+
           'const [path,content]=pages[name==="Trade"?last:name];history.pushState(null,"",path);document.body.innerHTML=content;});</script>';
       }
+      if (process.env.TEST_CHART) views['/trade']+='<script>'+drawChart+(process.env.TEST_CHART==='price' ?
+        'document.querySelector("#stock").addEventListener("click",()=>drawChart({kind:"price",points:12}));' :
+        'drawChart({kind:"portfolio",points:12});')+'</script>';
       if (process.env.TEST_ASSETS && options.headless) {
         for (const key of ['/home','/trade']) views[key]+='<img src="/decorative.png">';
       }

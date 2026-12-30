@@ -732,6 +732,33 @@ test('a quote needs a verified login, takes a ticker and leaves no order record'
   assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
 });
 
+test('price history and portfolio history work through the CLI and MCP without an order record',async t=>{
+  const {setup,run,home,env,prefix}=fixture(t);
+  assert.equal((await run(['trade','history','XYZ'])).result.error.reason,'permission_required');
+  const account=await setup();
+  const price={TEST_TICKET:'inline',TEST_CHART:'price'};
+  const {result}=await run(['trade','history','xyz','--period','1y'],'',price);
+  assert.equal(result.status,'ok',JSON.stringify(result.error));
+  assert.equal(result.data.symbol,'XYZ');
+  assert.equal(result.data.points.length,12);
+  assert.deepEqual(result.data.points[0],{date:'2026-01-05',price:{amount:'100.00',currency:'USD'}});
+  assert.equal((await run(['trade','history','XYZ','--period','6h'],'',price)).result.error.reason,'chart_period_unavailable');
+  assert.equal((await run(['trade','history','XYZ','--period','9y'],'',price)).result.error.reason,'invalid_arguments');
+  assert.equal((await run(['live','history','XYZ'],'',price)).result.error.reason,'live_access_required');
+  const value=(await run(['portfolio','history','--period','3m'],'',{TEST_CHART:'portfolio'})).result;
+  assert.equal(value.status,'ok',JSON.stringify(value.error));
+  assert.equal(value.data.account,account);
+  assert.equal(value.data.points.length,12);
+  assert.deepEqual(value.data.points[1],{date:'2026-01-06',balance:{amount:'101.25',currency:'USD'},earnings:{amount:'-1.50',currency:'USD'}});
+  const client=new Client({name:'test',version:'1'});
+  try{
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,TEST_CHART:'portfolio'},stderr:'pipe'}));
+    const answer=(await client.callTool({name:'sarwa_get_portfolio_history',arguments:{period:'1y'}})).structuredContent;
+    assert.deepEqual(answer.data?.points,value.data.points,JSON.stringify(answer));
+  }finally{await client.close();}
+  assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
+});
+
 test('cancellation accepts the caller reference only for the same recorded order',async t=>{
   const {setup,run,events}=fixture(t);
   const account=await setup();

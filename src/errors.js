@@ -13,6 +13,8 @@ export const explanations = {
   live_access_required: 'Direct execution is off. Only the account owner can enable it with opensarwa login --live in a private terminal.',
   trade_account_required: 'Select the single verified USD Trade account by its current account ID.',
   order_unverified: 'Could not verify the exact Trade ticket, asset, fees or available funds. No order was placed by OpenSarwa.',
+  chart_unavailable: 'The chart could not be read reliably. No points are returned. Try again.',
+  chart_period_unavailable: 'Sarwa does not offer this period for this chart. Shares use 1d to 5y and crypto uses 6h to 2y.',
   trade_search_unavailable: 'Trade search did not accept the ticker. No order was sent.',
   trade_asset_unverified: 'Could not verify exactly one matching stock or ETF in Sarwa search. No order was sent.',
   trade_ticket_unavailable: 'The asset page did not show a supported ticket for that symbol and order type. No order was sent.',

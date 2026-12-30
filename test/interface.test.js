@@ -33,7 +33,7 @@ test('help and schemas describe optional inputs without opening a store',t => {
   assert.equal(cli('--version').trim(),pkg.version);
   assert.equal(JSON.parse(cli('orders','submit')).reason,'live_trading_unavailable');
   assert.equal(JSON.parse(cli('orders','list')).reason,'unsupported_view');
-  assert.equal(JSON.parse(cli('portfolio','history')).reason,'unsupported_view');
+  assert.match(cli('portfolio','history','--help'),/--period <1w\|1m\|3m\|ytd\|1y\|all>/);
 });
 
 test('ambiguous or unexpected arguments never start a read', t => {

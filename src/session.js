@@ -12,6 +12,7 @@ import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashbo
 import { Blocked, reconcilePositions } from './values.js';
 import { readPortfolio } from './portfolio.js';
 import { readActivity } from './activity.js';
+import { readChart } from './chart.js';
 import { openCashBreakdown, readTrade } from './trade.js';
 import { installBrowser } from './setup.js';
 
@@ -533,7 +534,7 @@ export async function withTradeSession(account, task, live=false, {write=false,s
 
 // Playwright timeouts cover individual calls. Bound the whole read too.
 // On failure the enclosing browser callback closes all outstanding work.
-const timeLimit = options => options?.history ? 180_000 : 90_000;
+const timeLimit = options => options?.history || options?.period ? 180_000 : 90_000;
 async function boundedRead(work, limit = timeLimit()) {
   let timer;
   const deadline = new Promise((_,reject) => {
@@ -744,6 +745,12 @@ async function readApproved(page,state,scope,alias,options={}) {
       result.accounts = [result.accounts[target]];
     }
     if (scope === 'accounts') return result;
+    if (scope === 'value_history') {
+      const {alias:account} = tradeAccount(result);
+      await section();
+      await readTrade(page,remaining(),true);
+      return {account,points:await readChart(page,'portfolio',options.period)};
+    }
     if (scope === 'details') result.tradeCount=tradeCount;
     if (!result.inventory.home_balance_reconciled) return result;
     const investments = result.accounts.filter(a => a.product === 'Invest');
