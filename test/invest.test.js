@@ -52,6 +52,13 @@ test('Invest activity groups each row by the preceding calendar date and flags b
     [entry('2024-02-29', 'Deposit', '1000.020')]);
 });
 
+test('asset sales and rewards are recognized without discarding the other rows', () => {
+  assert.deepEqual(investActivity(['Sep 9, 2025', 'Assets sold $1,234.50', dividend, 'Sep 8, 2025', 'Rewards/refunds received $5.00'])
+    ?.map(row => [row.date,row.kind,row.amount.amount]),
+  [['2025-09-09','Sell','1234.50'],['2025-09-09','Dividend','2.20'],['2025-09-08','Reward','5.00']]);
+  assert.equal(investActivity(['Sep 9, 2025', 'Assets sold -$1.00']),null);
+});
+
 test('malformed dates, unmatched amounts and unknown events cannot inherit an earlier date', () => {
   const date = 'Dec 2, 2026';
   for (const tokens of [

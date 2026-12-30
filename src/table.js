@@ -24,6 +24,12 @@ function details(item,empty) {
   return grid(lines);
 }
 
+const codes = s => s.replaceAll('_',' ');
+function unreadNotes(a) {
+  const names = {account:'account details',positions:'holdings and cash',activity:'activity'};
+  return (a.issues ?? []).map(i => 'Could not read '+names[i.section]+' · '+label(i.stage)+' · '+codes(i.reason));
+}
+
 function reconciliationNotes(a) {
   const fromTrade=a.trade_components ?
     ['Net deposits plus total return  '+display(a.balance)+' · Home '+display(a.home_balance)] : [];
@@ -89,7 +95,7 @@ export function table(data) {
         'Equity buying power '+display(a.equities_buying_power)+' · Withdrawable '+display(a.available_to_withdraw)+' · Held '+display(a.held_for_orders));
       lines.push('Holdings · '+a.reconciliation.replaceAll('_',' '),...reconciliationNotes(a));
       if (a.positions_reconciled===null) lines.push('Breakdown unverified. Do not add holdings to cash.');
-      lines.push(records(a.positions));
+      lines.push(records(a.positions),...unreadNotes(a));
       if (a.activity_coverage) {
         lines.push('Recent activity · Incomplete history',records(a.activity));
         const c=a.activity_coverage;
@@ -119,12 +125,13 @@ export function table(data) {
         ['Crypto buying power',display(a.crypto_buying_power)]
       ]),'Buying power and withdrawable cash overlap.');
     }
+    for (const a of data.accounts) lines.push(...unreadNotes(a));
     if (data.accounts.some(a=>a.type==='invest')) lines.push('Invest cash stays within its managed portfolio.');
     lines.push('Retrieved '+data.retrieved_at);
     return lines.join('\n');
   }
   if (data.account) {
-    lines.push(details(data.account));
+    lines.push(details(data.account),...unreadNotes(data.account));
     if (data.home_earnings_reconciled === false) lines.push('Earnings withheld because the Home amounts did not reconcile.');
   } else if (data.scope === 'visible_accounts_only') {
     lines.push(grid([['Account ID','Type','Ownership','Balance','Valuation date'],
@@ -145,6 +152,7 @@ export function table(data) {
         lines.push('Incomplete history · Unsupported ' + display(c.unsupported) +
           ' · Ambiguous ' + display(c.ambiguous) + (c.truncated ? ' · Limit reached' : ''));
       }
+      lines.push(...unreadNotes(a));
     }
   }
   lines.push(data.source === 'demo' ? 'Synthetic example. No account access.' : 'Visible data only. Retrieved ' + data.retrieved_at);
@@ -163,7 +171,7 @@ export function verificationTable(result) {
   for (const row of result.checks) {
     const flags = [row.ambiguous && 'possible repeats', row.unsupported && 'unsupported rows'].filter(Boolean);
     lines.push(label(row.source) + ' · Holdings ' + row.positions.replaceAll('_',' ') +
-      ' · Recent activity ' + row.activity + (flags.length ? ' (' + flags.join(', ') + ')' : ''));
+      ' · Recent activity ' + row.activity + (flags.length ? ' (' + flags.join(', ') + ')' : ''),...unreadNotes(row));
   }
   if (result.checks.some(row => !row.positions.startsWith('matched'))) {
     lines.push('Check the breakdown in Sarwa before adding holdings and cash.');

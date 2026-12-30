@@ -37,7 +37,7 @@ You need macOS or Linux and [Node.js](https://nodejs.org/en/download) 22.12 or n
 **1. Install**
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.20/opensarwa-0.4.0-rc.20.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
 ```
 
 **2. Try it with sample accounts.** No sign-in needed.
@@ -143,7 +143,7 @@ You can place market orders by dollars or shares, check an order and cancel it. 
 ## Node.js
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.20/opensarwa-0.4.0-rc.20.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
 ```
 
 ```js

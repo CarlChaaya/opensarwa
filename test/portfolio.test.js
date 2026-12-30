@@ -109,12 +109,12 @@ test('Invest only opens panels required by the selected operation', async () => 
     const account = await setup();
     await page.evaluate(() => {
       window.clicks = [];
-      document.addEventListener('click',e => window.clicks.push(e.target.closest('button')?.getAttribute('aria-label')));
+      document.addEventListener('click',e => window.clicks.push(e.target.closest('button,[role=tab]')?.getAttribute('aria-label')));
     });
     await readPortfolio(page, account, key, scope);
     const clicks = await page.evaluate(() => window.clicks);
-    assert.equal(clicks.includes('current_positions'),scope === 'positions');
-    assert.equal(clicks.includes('transactions'),scope === 'activity');
+    assert.equal(clicks.includes('Current positions'),scope === 'positions');
+    assert.equal(clicks.includes('Transactions'),scope === 'activity');
     assert.equal(!!account.activity,scope === 'activity');
     assert.equal(!!account.positions,scope === 'positions');
   }
@@ -152,4 +152,116 @@ test('Invest activity accepts a date split into visible month, day, comma and ye
   const a=await setup(investHome.replace('Feb 3, 2026','<span>Feb</span><span>3</span><span>,</span><span>2026</span>'));
   await readPortfolio(page,a,key,'activity');
   assert.deepEqual(a.activity?.map(row=>row.date),['2026-02-03','2026-02-03']);
+});
+
+const issue = (section,stage,reason) => ({section,stage,reason});
+// Failures wait for real timeouts. Check a few variants at a time.
+async function variants(cases, work) {
+  const queue = [...cases];
+  await Promise.all(Array.from({length:3},async () => {
+    while (queue.length) {
+      const next = queue.shift(), tab = await browser.newPage({ offline:true, serviceWorkers:'block' });
+      try {
+        await tab.route('**/*',route => route.fulfill({ contentType:'text/html', body:'<main></main>' }));
+        await work(next,async markup => {
+          await tab.goto(home);
+          await tab.setContent(markup);
+          return (await readDashboard(tab,home,key,renderTimeout)).accounts[0];
+        },tab);
+      } finally { await tab.close(); }
+    }
+  }));
+}
+const both = a => [!!a.positions,!!a.cash,!!a.activity];
+
+test('Invest tabs open under both names Sarwa has used, but not under a similar name', async () => {
+  for (const [positions,activity] of [['Current positions','Transactions'],['current_positions','transactions']]) {
+    const a = await setup(investHome.replace('aria-label=\\"Current positions','aria-label=\\"'+positions)
+      .replace('aria-label=\\"Transactions','aria-label=\\"'+activity));
+    assert.deepEqual(await readPortfolio(page,a,key,'verify'),[]);
+    assert.deepEqual(both(a),[true,true,true]);
+    assert.equal(comparePositions(a).matched,true);
+  }
+  const a = await setup(investHome.replace('aria-label=\\"Current positions','aria-label=\\"Current positions history'));
+  assert.deepEqual(await readPortfolio(page,a,key,'positions'),[issue('positions','holdings_tab','control_missing')]);
+  assert.deepEqual(both(a),[false,false,false]);
+});
+
+test('unreadable holdings leave activity intact and name the step that failed', async () => {
+  await variants([
+    ['View details','View portfolio','open_holdings','control_missing'],
+    ['>View details</button>','>View details</button><button>View details</button>','open_holdings','control_ambiguous'],
+    ['onclick=\\"details()\\"','','open_holdings','navigation_timeout'],
+    ['onclick=\\"details()\\"','disabled','open_holdings','click_timeout'],
+    ['aria-label=\\"Current positions\\"','aria-label=\\"Holdings\\"','holdings_tab','control_missing'],
+    ['onclick=\\"current()\\"','','holdings_rows','panel_timeout'],
+    ['<div>US Bonds</div>','<div>PRIVATE category</div>','holdings_rows','rows_rejected']
+  ],async ([from,to,stage,reason],setup,page) => {
+    assert.ok(investHome.includes(from),from);
+    const a = await setup(investHome.replace(from,to)), messages = [];
+    assert.deepEqual(await readPortfolio(page,a,key,'verify',undefined,m => messages.push(m)),[issue('positions',stage,reason)]);
+    assert.deepEqual(both(a),[false,false,true],stage);
+    assert.equal(comparePositions(a).matched,null);
+    assert.ok(messages.some(m => m.includes(stage)));
+    assert.doesNotMatch(messages.join(' '),/PRIVATE|TEST|https?:|accountNumber/);
+  });
+});
+
+test('unreadable activity leaves reconciled holdings intact and is never reported as empty', async () => {
+  await variants([
+    ['aria-label=\\"Transactions\\"','aria-label=\\"History\\"','activity_tab','control_missing'],
+    ['onclick=\\"transactions()\\"','','activity_rows','panel_timeout'],
+    ['Dividends received','PRIVATE event','activity_rows','rows_rejected'],
+    ['setTimeout(()=>el.insert','setInterval(()=>el.insert','activity_rows','panel_unsettled']
+  ].flatMap(v => ['verify','activity'].map(scope => [...v,scope])),async ([from,to,stage,reason,scope],setup,page) => {
+    assert.ok(investHome.includes(from),from);
+    const a = await setup(investHome.replace(from,to));
+    assert.deepEqual(await readPortfolio(page,a,key,scope),[issue('activity',stage,reason)]);
+    assert.deepEqual(both(a),[scope==='verify',scope==='verify',false],stage);
+    if (scope==='verify') assert.equal(comparePositions(a).matched,true);
+  });
+});
+
+test('a missing way back reopens the verified account from Home, or reports it without losing holdings', async () => {
+  const markup = investHome.replace('onclick=\\"leave()\\"></button><div role','></button><div role');
+  assert.notEqual(markup,investHome);
+  let a = await setup(markup);
+  assert.deepEqual(await readPortfolio(page,a,key,'verify'),[issue('activity','return_to_account','navigation_timeout')]);
+  assert.deepEqual(both(a),[true,true,false]);
+  a = await setup(markup);
+  const reload = async content => { await page.goto(home); await page.setContent(content); };
+  assert.deepEqual(await readPortfolio(page,a,key,'verify',undefined,undefined,() => reload(markup)),[]);
+  assert.deepEqual(both(a),[true,true,true]);
+  // A different account behind the same card is an identity failure, not a missing section.
+  a = await setup(markup);
+  await assert.rejects(readPortfolio(page,a,key,'verify',undefined,undefined,
+    () => reload(markup.replace('accountNumber=TEST','accountNumber=OTHER'))),{message:'inventory_changed'});
+  a = await setup(markup);
+  await assert.rejects(readPortfolio(page,a,key,'verify',undefined,undefined,
+    () => reload(markup.replace('PRIVATE NAME','DIFFERENT'))),{message:'inventory_changed'});
+  // Going back somewhere unexpected stops the read instead of starting over.
+  a = await setup(investHome.replace('.remove();history.pushState({}, "", "/home/invest/account-detail','.remove();history.pushState({}, "", "/trade'));
+  await assert.rejects(readPortfolio(page,a,key,'verify',undefined,undefined,() => assert.fail('reopened')),{message:'unverified_address'});
+});
+
+test('missing account statistics do not prevent holdings and activity', async () => {
+  const a = await setup(investHome.replace('Net Deposits','Total Added'));
+  assert.deepEqual(await readPortfolio(page,a,key,'verify'),[issue('account','account_details','panel_timeout')]);
+  assert.equal(a.net_deposits,null);
+  assert.deepEqual(both(a),[true,true,true]);
+});
+
+test('an unapproved address or a sign-in page still stops the whole Invest read', async () => {
+  let a = await setup(investHome.replace('"/home/invest/portfolio-detail"','"/home/transfer"'));
+  await assert.rejects(readPortfolio(page,a,key,'verify'),{message:'unverified_address'});
+  a = await setup(investHome.replace('"/home/invest/portfolio-detail"','"/login"'));
+  await assert.rejects(readPortfolio(page,a,key,'verify'),{message:'sign_in_required'});
+  a = await setup(investHome.replace('<div>Last updated','<input type=password><div>Last updated'));
+  await assert.rejects(readPortfolio(page,a,key,'verify'),{message:'sign_in_required'});
+});
+
+test('holdings that differ from the balance are a mismatch, separate from missing evidence', async () => {
+  const a = await setup(investHome.replace('Market Value $225.00','Market Value $200.00'));
+  assert.deepEqual(await readPortfolio(page,a,key,'positions'),[]);
+  assert.deepEqual(comparePositions(a),{matched:false,difference:{amount:'25.00',currency:'USD'}});
 });

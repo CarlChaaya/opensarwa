@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { table } from '../src/table.js';
+import { table, verificationTable } from '../src/table.js';
 
 const home = mkdtempSync(join(tmpdir(), 'opensarwa-test-'));
 const directory = join(home, '.opensarwa');
@@ -1171,4 +1171,42 @@ test('activity alone opens Trade first, since the page can have no account when 
     assert.equal(result.data.accounts[0].activity.length,1);
     assert.equal(readFileSync(log,'utf8'),'/home\n/trade\n/trade/transactions\n');
   } finally { await command(['disconnect']); }
+});
+
+test('an unreadable Invest section is named in every output without hiding the other section or being reused',async()=>{
+  const fixture={TEST_PAGE:'combined'};
+  await command(['login'],fixture);
+  const issue={holdings:{section:'positions',stage:'holdings_rows',reason:'rows_rejected'},
+    activity:{section:'activity',stage:'activity_rows',reason:'rows_rejected'}};
+  try {
+    for (const unread of ['holdings','activity']) {
+      const extra={...fixture,TEST_INVEST_UNREAD:unread};
+      const checked=await command(['verify','--saved'],extra);
+      const row=checked.checks.find(c=>c.source==='invest');
+      assert.deepEqual(row.issues,[issue[unread]]);
+      assert.equal(row.positions,unread==='holdings'?'insufficient_evidence':'matched');
+      assert.equal(row.activity,unread==='activity'?'unknown':'visible');
+      assert.equal(checked.checks.find(c=>c.source==='trade').issues,undefined);
+      assert.match(verificationTable(checked),/Could not read .* rows rejected/);
+
+      const client=new Client({name:'unread-'+unread,version:'1'});
+      try {
+        await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...extra}}));
+        await client.listTools(); // The client validates results against the schemas.
+        for (let i=0;i<2;i++) {
+          const {data}=(await client.callTool({name:'sarwa_get_portfolio',arguments:{activity_limit:5}})).structuredContent;
+          assert.equal(data.freshness.cached,false);
+          const a=data.accounts.find(a=>a.type==='invest');
+          assert.deepEqual(a.issues,[issue[unread]]);
+          assert.equal(a.positions_reconciled,unread==='holdings'?null:true);
+          assert.deepEqual([a.positions,a.cash,a.activity].map(v=>v===null),
+            unread==='holdings'?[true,true,false]:[false,false,true]);
+          assert.match(table(data),/Could not read/);
+          assert.doesNotMatch(JSON.stringify(data),/PRIVATE|TEST|accountNumber/);
+        }
+      } finally {await client.close();}
+    }
+    const old=await command(['snapshot'],{...fixture,TEST_INVEST_UNREAD:'holdings'});
+    assert.ok(old.accounts.every(a=>!('issues' in a)));
+  } finally {await command(['disconnect']);}
 });

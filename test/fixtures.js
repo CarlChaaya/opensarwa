@@ -41,19 +41,28 @@ export function dashboard(amount = 'USD 1,200.01000') {
 
 const overview = '<div><div>Overall balance</div><div>$250.00</div><div>Earnings</div><span>$25.00</span><div>Returns</div></div>' +
  '<button onclick="detail()"><h3>PRIVATE NAME</h3><div>Risk 3/7</div><div>Account Balance Earnings</div><div>$250.00</div><div>11.11%</div><div>$25.00</div></button>';
-export const investHome = overview + '<script>' + [
-  'function detail(){history.pushState({}, "", "/home/invest/account-detail?accountNumber=TEST");document.body.innerHTML=' +
-  JSON.stringify('<section><div>Account Stats</div><div>Net Deposits</div><div>$225.00</div>' +
-  '<div>Portfolio Details</div><button onclick="details()">View details</button>' +
-  '<button aria-label="transactions" role="tab" onclick="transactions()">Transactions</button></section>') + '}',
-  'function details(){history.pushState({}, "", "/home/invest/portfolio-detail?accountNumber=TEST");document.body.innerHTML='+
-  JSON.stringify('<button onclick="detail()">Go Back</button><button role="tab" aria-label="current_positions" onclick="current()">Current positions</button><div id="panel">Target portfolio 50%</div>') + '}',
-  'function current(){document.getElementById("panel").innerHTML='+
-  JSON.stringify('<div>XYZ</div><div>US Bonds</div><div>90%</div><div>Units 3.40</div><div>Market Value $225.00</div><div>Performance +2%</div>' +
-  '<div>USD</div><div>Cash (in USD)</div><div>10% | $25.00</div>') + '}',
-  'function transactions(){document.body.innerHTML=' +
-  JSON.stringify('<div>Transactions</div><div>Feb 3, 2026</div><button>Dividends received $1.20</button>') +
-  ';setTimeout(()=>document.body.innerHTML += "<button>Deposits received $50.00</button>",150)}'
+// Like the site, each panel covers the previous one, which stays mounted.
+// Tab names repeat inside their accessible label. All values are invented.
+const tab = (name, action) => '<div role="tab" aria-label="'+name+'" onclick="'+action+'()"><span>'+name+'</span></div>';
+const investPanel = {
+  detail:'<button aria-label="Go Back" onclick="leave()"></button><div>Account Stats</div><div>Net Deposits</div><div>$225.00</div>' +
+    '<div>Portfolio Details</div><button onclick="details()">View details</button>' + tab('Transactions','transactions'),
+  portfolio:'<button aria-label="Go Back" onclick="leave()"></button>' + tab('Target portfolio','target') + tab('Current positions','current') +
+    '<div class="rows">Target breakdown TGT US Bonds 50%</div>',
+  positions:'<div>Current positions</div><div>XYZ</div><div>US Bonds</div><div>90%</div><div>Units 3.40</div><div>Market Value $225.00</div>' +
+    '<div>Performance +2%</div><div>USD</div><div>Cash (in USD)</div><div>10% | $25.00</div><div>Last updated: Feb 3rd 2026, 10:15 AM</div>',
+  activity:'<div>Transactions</div><div>Feb 3, 2026</div><button>Dividends received $1.20</button>'
+};
+export const investHome = overview + '<style>.panel{position:fixed;inset:0;background:#fff;overflow:auto}</style><script>' +
+  'const panels=' + JSON.stringify(investPanel) + ';' + [
+  'function cover(path,body){history.pushState({}, "", path+"?accountNumber=TEST");const el=document.createElement("section");el.className="panel";el.innerHTML=body;document.body.append(el);return el}',
+  'function leave(){document.querySelector(".panel:last-of-type").remove();history.pushState({}, "", "/home/invest/account-detail?accountNumber=TEST")}',
+  'function detail(){cover("/home/invest/account-detail",panels.detail)}',
+  'function details(){cover("/home/invest/portfolio-detail",panels.portfolio)}',
+  'function target(){}',
+  'function current(){document.querySelector(".panel:last-of-type .rows").innerHTML=panels.positions}',
+  'function transactions(){const el=document.querySelector(".panel:last-of-type");el.innerHTML=panels.activity;' +
+    'setTimeout(()=>el.insertAdjacentHTML("beforeend","<button>Deposits received $50.00</button><button>See More</button>"),150)}'
 ].join('\n') + '</script>';
 
 // Local page with the visible stages of a Trade order. Never loads resources.

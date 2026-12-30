@@ -4,10 +4,10 @@ Run `opensarwa doctor` first. It checks the setup without reading balances.
 
 **What does “ownership unverified” mean?** OpenSarwa recognized the product but couldn't confirm whether it is an individual, joint or corporate account. Check the account in Sarwa before approving access. If you're unsure, close the window.
 
-**Prefer to download the package?** Get it from the [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.20), which also has checksums and build verification instructions. Then run this command.
+**Prefer to download the package?** Get it from the [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.21), which also has checksums and build verification instructions. Then run this command.
 
 ```sh
-npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.20.tgz
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.21.tgz
 ```
 
 **Upgrading?** Install the new version and restart your agent. Your saved sign-in keeps working while it is valid.
@@ -27,6 +27,7 @@ npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.20.tgz
 | `login_timeout` | Check whether the Sarwa sign-in page opened. If Chromium is waiting for a system prompt, follow the Keychain guidance above. |
 | `rate_limited` or `timeout` | Pause requests and check connectivity. Avoid automatic retries. |
 | `inventory_changed` or `duplicate_account` | Check for renamed, added or indistinguishable accounts. Use `opensarwa login --renew` only after verifying the list and ownership. |
+| Holdings, cash or activity `unknown` in Invest | Run `opensarwa verify --saved` and look for `issues`. Try once more. If the same `stage` and `reason` return, [report them](https://github.com/CarlChaaya/opensarwa/issues/new?template=bug.yml). They contain no account details. |
 | `balance_mismatch`, `unverified_layout` or `unverified_address` | Stop and compare the intended English dashboard privately. Never share screenshots or credentials. |
 
 To uninstall, disconnect first, remove agent settings, then run `npm uninstall --global opensarwa` (include `--prefix "$HOME/.local"` if you used it at install time). The separate paper book can be archived independently.

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { account, accountView } from './accounts.js';
 import { decimal, id, input, money, operation, valuationTime, visibility } from './contracts.js';
+import { issueReasons, issueStages } from './portfolio.js';
 import { positionCheck, readAccounts } from './session.js';
 import { comparePositions, visibleCashTotal } from './values.js';
 
@@ -26,6 +27,12 @@ const activity = z.strictObject({
   indistinguishable:z.literal(true).optional()
 });
 const asOf = {id,source,valuation_time:valuationTime};
+// Present only when part of an account could not be read. Fixed codes, so an
+// agent can tell a missing section from an empty one without private text.
+const issues = z.array(z.strictObject({
+  section:z.enum(['account','positions','activity']),stage:z.enum(issueStages),reason:z.enum(issueReasons)
+})).min(1).max(5).optional().describe('Sections that could not be read and where the read stopped. Their values are unknown, not empty.');
+const unread = a => a.issues && {issues:a.issues};
 function origin(a, result) {
   return a.source ?? (result.inventory.home_balance_reconciled ? 'home' : 'dashboard');
 }
@@ -35,7 +42,7 @@ const detailOperation = supervised => operation({
   description:'Get one approved account by ID, including available cash measures and fees. Missing fields are unknown. Use accounts list for IDs.',
   data:z.strictObject({
     retrieved_at:z.iso.datetime(), source, home_earnings_reconciled:z.boolean().nullable(),
-    account:account.extend({...financial,coverage,return_percent:decimal.nullable(),risk_out_of_seven:z.int().min(1).max(7).nullable()})
+    account:account.extend({...financial,coverage,return_percent:decimal.nullable(),risk_out_of_seven:z.int().min(1).max(7).nullable(),issues})
   }),
   async execute({account},read = readAccounts) {
     const result = await read('details',account);
@@ -45,6 +52,7 @@ const detailOperation = supervised => operation({
       view[field] = a[field];
       view.coverage[field] = a.coverage[field];
     }
+    Object.assign(view,unread(a));
     return {retrieved_at:new Date().toISOString(),source:origin(a,result),account:view,
       home_earnings_reconciled:result.inventory.home_earnings_reconciled ?? null};
   }
@@ -61,7 +69,7 @@ const positionAccount=z.strictObject({
   positions_reconciled:z.boolean().nullable(),
   balance_difference:money.nullable().describe('Balance minus cash and visible holdings. Never treat this as cash.'),
   reconciliation:z.enum(['matched','matched_after_refresh','mismatch','balance_changed','insufficient_evidence']),
-  coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility})
+  coverage:z.strictObject({positions:z.enum(['visible_rows_only','unknown']),cash:visibility}),issues
 });
 
 function positionView(a,result) {
@@ -72,7 +80,7 @@ function positionView(a,result) {
     ...(a.components && {trade_components:a.components}),
     home_balance:a.homeBalance ?? null,positions:a.positions,positions_reconciled:matched,
     reconciliation:positionCheck(a,matched),balance_difference:difference,
-    coverage:{positions:a.coverage.positions,cash:a.coverage.cash}
+    coverage:{positions:a.coverage.positions,cash:a.coverage.cash},...unread(a)
   };
 }
 
@@ -126,7 +134,7 @@ function activityView(a, result, range) {
       accepted, unsupported:a.activityReport?.unsupported ?? (accepted === null ? null : 0),
       ambiguous:a.activity?.filter(row => row.indistinguishable).length ?? null,
       truncated:matches ? matches.length > limit : null
-    }
+    },...unread(a)
   };
 }
 
@@ -154,7 +162,7 @@ export const activities = operation({
   data:z.strictObject({
     retrieved_at:z.iso.datetime(), filters:z.strictObject(filters),
     accounts:z.array(z.strictObject({
-      id,source,activity:activityRows,coverage:activityCoverage
+      id,source,activity:activityRows,coverage:activityCoverage,issues
     }))
   }),
   fromPortfolio(portfolio,{account,...filters}) {
@@ -176,7 +184,7 @@ export const activities = operation({
 
 const cashAccount=z.strictObject({
   ...asOf,type:account.shape.type,cash:money.nullable(),available_to_withdraw:money.nullable(),
-  equities_buying_power:money.nullable(),crypto_buying_power:money.nullable(),held_for_orders:money.nullable()
+  equities_buying_power:money.nullable(),crypto_buying_power:money.nullable(),held_for_orders:money.nullable(),issues
 });
 const total=money.nullable().describe('Cash in the returned accounts only. Unknown if cash is missing or currencies differ. Includes managed cash.');
 
@@ -185,7 +193,7 @@ function cashView(a,result) {
     id:a.alias,type:accountView(a,result).type,source:origin(a,result),valuation_time:a.valuation_time,
     cash:a.cash,available_to_withdraw:a.available_to_withdraw,
     equities_buying_power:a.equities_buying_power ?? null,crypto_buying_power:a.crypto_buying_power ?? null,
-    held_for_orders:a.held_for_orders ?? null
+    held_for_orders:a.held_for_orders ?? null,...unread(a)
   };
 }
 

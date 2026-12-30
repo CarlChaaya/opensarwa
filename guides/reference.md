@@ -53,12 +53,21 @@ The check reads holdings and recent activity together. It has a 90-second time l
 
 In JSON output, `checked` means the check ran. Look for `matched` or `matched_after_refresh` for holdings. Review `mismatch`, `balance_changed` and `insufficient_evidence` privately before relying on a breakdown. A late timeout can return `incomplete` with the last completed checks and a nonzero exit code. Treat the breakdown as unverified.
 
+**When part of Invest can't be read,** the account carries `issues`. Holdings and activity are read separately, so one can fail while the other still works. Each issue has a `section` (`account`, `positions` or `activity`), the `stage` where the read stopped and a `reason`. These are fixed codes with no amounts, names or page text. The values in that section are unknown, not empty. The same `issues` appear in `verify`, portfolio, cash, holdings, activity and account results. A result with issues is never reused from memory.
+
+| Reason | What happened |
+| --- | --- |
+| `control_missing` or `control_ambiguous` | An expected button or tab wasn't there, or there was more than one. Sarwa may have changed the page. |
+| `click_timeout` or `navigation_timeout` | The control didn't respond, or the next page didn't open. |
+| `panel_timeout` or `panel_unsettled` | The section opened, but its content didn't appear or kept changing. |
+| `rows_rejected` | A row wasn't in a supported format, so none of that section was returned. |
+
 ## Node.js, JSON and MCP
 
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.20/opensarwa-0.4.0-rc.20.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -161,4 +170,4 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.20.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.
+The last command creates `opensarwa-0.4.0-rc.21.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.

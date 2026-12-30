@@ -6,6 +6,30 @@ import { investActivity, investPositions } from './invest.js';
 const detail = '/home/invest/account-detail';
 const portfolio = '/home/invest/portfolio-detail';
 
+// Sarwa has labelled these tabs both ways. Accept only these exact names.
+const tabs = {
+  positions:/^\s*current[_ ]positions\s*$/i,
+  activity:/^\s*transactions\s*$/i
+};
+
+export const issueStages = ['open_account','account_details','open_holdings','holdings_tab','holdings_rows',
+  'return_to_account','activity_tab','activity_rows'];
+export const issueReasons = ['control_missing','control_ambiguous','click_timeout','navigation_timeout',
+  'panel_timeout','panel_unsettled','rows_rejected'];
+
+// One section could not be read. Everything else on the page stays trusted.
+// Carries fixed codes only, never page text, addresses or browser errors.
+class Unread extends Error {
+  constructor(stage, reason) {
+    super(reason);
+    Object.assign(this,{stage,reason});
+  }
+}
+
+function timedOut(stage, reason) {
+  return error => { throw error.name === 'TimeoutError' ? new Unread(stage,reason) : error; };
+}
+
 // The site opens these panels in the same document. Never create a URL
 // containing a private identifier, accept a link or navigate to a detail URL.
 function check(page, path) {
@@ -15,6 +39,12 @@ function check(page, path) {
     throw new Blocked('unverified_address');
   }
   return url;
+}
+
+// A missing section may be skipped only while still on one of these pages.
+function approved(page) {
+  const { pathname } = new URL(page.url());
+  check(page, ['/home',detail,portfolio].includes(pathname) ? pathname : detail);
 }
 
 // Read only the active panel's fields. Never return an account number or title.
@@ -46,9 +76,10 @@ function fields({mode, path}) {
   return dated ? { tokens:[dated] } : false;
 }
 
-async function panel(page, mode) {
+async function panel(page, mode, stage) {
   const path = mode === 'positions' ? portfolio : detail;
-  const handle = await page.waitForFunction(fields, {mode,path}, { timeout:5_000, polling:200 });
+  const handle = await page.waitForFunction(fields, {mode,path}, { timeout:5_000, polling:200 })
+    .catch(timedOut(stage,'panel_timeout'));
   let data = await handle.jsonValue();
   await handle.dispose();
   // The activity screen renders the newest group before older groups.
@@ -62,65 +93,127 @@ async function panel(page, mode) {
       stable = next && next.tokens[0] === data.tokens?.[0] ? stable + 1 : 0;
       data = next;
     }
-    if (stable < 7) {
-      check(page, path);
-      return { tokens:[] };
-    }
+    if (stable < 7) throw new Unread(stage,'panel_unsettled');
   }
   check(page, path);
   if (data.auth) throw new Blocked('sign_in_required');
   return data;
 }
 
-export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress) {
+// Sarwa keeps earlier panels mounted underneath the current one. Use the only
+// matching control, or the only one on top. Never choose between two.
+async function press(page, role, name, stage) {
+  const found = page.getByRole(role, { name, exact:true });
+  const end = performance.now() + 3_000;
+  for (let reason = 'control_missing';;) {
+    const handles = await found.elementHandles();
+    try {
+      const top = [];
+      for (const handle of handles) {
+        if (handles.length === 1 || await handle.evaluate(el => {
+          const { x,y,width,height } = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(x + width/2,y + height/2));
+        })) top.push(handle);
+      }
+      if (top.length === 1) {
+        try { return await top[0].click({ timeout:3_000 }); }
+        catch (error) {
+          if (error.name === 'TimeoutError') throw new Unread(stage,'click_timeout');
+          // The page replaced the control while rendering. Look it up again.
+          if (!/not attached/i.test(error.message)) throw error;
+        }
+      }
+      reason = handles.length > 1 ? 'control_ambiguous' : 'control_missing';
+    } finally { await Promise.all(handles.map(handle => handle.dispose())); }
+    if (performance.now() >= end) throw new Unread(stage,reason);
+    await delay(100);
+  }
+}
+
+// Holdings and activity are read separately, so a failure in one leaves the
+// other intact. Returns what could not be read. A failed identity, sign-in or
+// address check still stops everything. "reopen" loads and verifies Home again.
+export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress, reopen) {
   check(page, '/home');
-  const selected = await investButton(page,account.alias,key,accepts);
-  progress?.('Verified Invest account on Home.');
-  const click = async (role, name) => page.getByRole(role, { name, exact:true }).click({ timeout:3_000 });
-  try {
-    try { await selected.click({ timeout:3_000 }); }
+  const issues = [];
+  let source;
+  async function attempt(section, work) {
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      if (!(error instanceof Unread)) throw error;
+      approved(page);
+      issues.push({ section,stage:error.stage,reason:error.reason });
+      progress?.('Could not read Invest ' + section + ' (' + error.stage + ', ' + error.reason + ').');
+      return false;
+    }
+  }
+  // Every panel must belong to the account first opened from the approved card.
+  function same(path) {
+    const { search } = check(page, path);
+    if (!search || (source && search !== source.search)) throw new Blocked('inventory_changed');
+  }
+  async function open() {
+    const selected = await investButton(page,account.alias,key,accepts);
+    progress?.('Verified Invest account on Home.');
+    try { await selected.click({ timeout:3_000 }).catch(timedOut('open_account','click_timeout')); }
     finally { await selected.dispose(); }
-    const stats = await panel(page, 'stats');
-    account.net_deposits = { amount:stats.deposits, currency:'USD' };
-    const source = check(page, detail);
-    if (!source.search) throw new Blocked('inventory_changed');
+    await page.waitForURL(url => url.pathname === detail, { timeout:5_000, waitUntil:'commit' })
+      .catch(timedOut('open_account','navigation_timeout'));
+    same(detail);
+    source ??= new URL(page.url());
+  }
+  async function stats() {
+    const { deposits } = await panel(page, 'stats', 'account_details');
+    same(detail);
+    account.net_deposits = { amount:deposits, currency:'USD' };
     progress?.('Verified Invest detail panel.');
-    if (scope === 'details') return;
-    const transactions = async () => {
-      await click('tab', 'transactions');
-      if (check(page, detail).search !== source.search) throw new Blocked('inventory_changed');
-      const data = await panel(page, 'activity');
-      if (check(page, detail).search !== source.search) throw new Blocked('inventory_changed');
-      account.activity = investActivity(data.tokens);
-    };
-    if (scope === 'activity') return await transactions();
-    await click('button', 'View details');
+  }
+  async function holdings() {
+    await press(page, 'button', 'View details', 'open_holdings');
     // These panels navigate in the same document. Their own field checks
     // establish readiness even if unrelated deferred scripts still run.
-    await page.waitForURL(url => url.pathname === portfolio, { timeout:4_000, waitUntil:'commit' });
-    const current = check(page, portfolio);
-    if (current.search !== source.search) throw new Blocked('inventory_changed');
-    await click('tab', 'current_positions');
-    const positions = investPositions((await panel(page, 'positions')).tokens);
-    if (check(page, portfolio).search !== source.search) throw new Blocked('inventory_changed');
-    if (positions) Object.assign(account, positions);
-    if (scope === 'positions') return;
-    // Sarwa can leave the previous panel's identically named button
-    // mounted underneath this one. Only the top control is actionable.
-    const back = page.getByRole('button', { name:'Go Back', exact:true });
-    const active = await back.evaluateAll(buttons => buttons.flatMap((button, i) => {
-      const { x,y,width,height } = button.getBoundingClientRect();
-      return button.contains(document.elementFromPoint(x + width/2,y + height/2)) ? [i] : [];
-    }));
-    if (active.length !== 1) return;
-    await back.nth(active[0]).click({ timeout:3_000 });
-    await page.waitForURL(url => url.href === source.href, { timeout:4_000, waitUntil:'commit' });
-    await transactions();
-  } catch (error) {
-    if (error.name !== 'TimeoutError') throw error;
-    const url = new URL(page.url());
-    if (!['/home',detail,portfolio].includes(url.pathname)) throw new Blocked('unverified_address');
-    check(page, url.pathname);
-    // The verified overview remains useful if detail controls are missing.
+    await page.waitForURL(url => url.pathname === portfolio, { timeout:4_000, waitUntil:'commit' })
+      .catch(timedOut('open_holdings','navigation_timeout'));
+    same(portfolio);
+    await press(page, 'tab', tabs.positions, 'holdings_tab');
+    const { tokens } = await panel(page, 'positions', 'holdings_rows');
+    same(portfolio);
+    const positions = investPositions(tokens);
+    if (!positions) throw new Unread('holdings_rows','rows_rejected');
+    Object.assign(account, positions);
   }
+  async function goBack() {
+    const { pathname } = new URL(page.url());
+    if (source && pathname === detail) return same(detail);
+    try {
+      if (pathname !== portfolio) throw new Unread('return_to_account','navigation_timeout');
+      await press(page, 'button', 'Go Back', 'return_to_account');
+      await page.waitForURL(url => url.href === source.href, { timeout:4_000, waitUntil:'commit' })
+        .catch(timedOut('return_to_account','navigation_timeout'));
+    } catch (error) {
+      if (!(error instanceof Unread) || !reopen) throw error;
+      approved(page);
+      await reopen().catch(failure => {
+        throw failure.message === 'timeout' ? new Unread('return_to_account','navigation_timeout') : failure;
+      });
+      await open();
+    }
+  }
+  async function activity() {
+    await press(page, 'tab', tabs.activity, 'activity_tab');
+    same(detail);
+    const { tokens } = await panel(page, 'activity', 'activity_rows');
+    same(detail);
+    const rows = investActivity(tokens);
+    if (!rows) throw new Unread('activity_rows','rows_rejected');
+    account.activity = rows;
+  }
+  const opened = await attempt('account', open);
+  if (opened) await attempt('account', stats);
+  if (scope === 'details') return issues;
+  if (scope !== 'activity' && opened) await attempt('positions', holdings);
+  if (scope !== 'positions') await attempt('activity', async () => { await goBack(); await activity(); });
+  return issues;
 }

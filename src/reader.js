@@ -56,10 +56,12 @@ export function createReader() {
         });
         await park();
         validate();
-        // Legacy snapshots, failed checks and uncertain totals are always re-read.
+        // Legacy snapshots, unread sections, failed checks and uncertain totals
+        // are always re-read.
         if (key && !failure && result.data.home_earnings_reconciled !== false &&
             result.data.inventory?.home_earnings_reconciled !== false &&
-            !result.data.accounts?.some(a => 'positions_reconciled' in a && a.positions_reconciled !== true)) {
+            !result.data.account?.issues && !result.data.accounts?.some(a => a.issues ||
+              ('positions_reconciled' in a && a.positions_reconciled !== true))) {
           if (result.data.source==='portfolio') answers.clear();
           else if (result.data.filters) {
             // A wider activity read supersedes older slices for the same

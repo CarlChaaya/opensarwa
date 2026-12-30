@@ -34,8 +34,11 @@ const kinds = {
   'Dividends received': 'Dividend',
   'Funds invested': 'Funds invested',
   'Sarwa management fee': 'Management fee',
-  'Deposits received': 'Deposit'
+  'Deposits received': 'Deposit',
+  'Assets sold': 'Sell',
+  'Rewards/refunds received': 'Reward'
 };
+const event = new RegExp('^(' + Object.keys(kinds).join('|') + ') ([+-]?) *\\$ *([\\d,.]+)(?: |$)');
 
 export function investActivity(tokens) {
   let rest = text(tokens).replace(/^(?:Transactions )+/, '');
@@ -52,7 +55,7 @@ export function investActivity(tokens) {
       awaitingRow = true;
       continue;
     }
-    const row = /^(Dividends received|Funds invested|Sarwa management fee|Deposits received) ([+-]?) *\$ *([\d,.]+)(?: |$)/.exec(rest);
+    const row = event.exec(rest);
     if (!date || !row || !decimal(row[3])) return null;
     const kind = kinds[row[1]];
     if ((kind === 'Management fee') !== (row[2] === '-')) return null;

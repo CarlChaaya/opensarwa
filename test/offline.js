@@ -435,6 +435,8 @@ async function fixture(context,options) {
       if (process.env.TEST_PAGE === 'combined') {
         views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
+        const unread={holdings:'<div>US Bonds',activity:'Dividends received'}[process.env.TEST_INVEST_UNREAD];
+        if (unread) views['/home'] = views['/home'].replace(unread,unread==='Dividends received'?'PRIVATE':'<div>PRIVATE');
       }
       if (process.env.TEST_TRADE_NAV==='mixed') {
         // Invest panels unmount the navigation. Only Home can enter Trade

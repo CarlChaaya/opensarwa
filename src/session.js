@@ -579,7 +579,8 @@ function checkFlags(result) {
       positions:positionCheck(a),
       activity:a.activity?.length ? 'visible' : 'unknown',
       ambiguous:a.activity?.some(row => row.indistinguishable) ?? null,
-      unsupported:a.activityReport?.unsupported == null ? null : a.activityReport.unsupported > 0
+      unsupported:a.activityReport?.unsupported == null ? null : a.activityReport.unsupported > 0,
+      ...(a.issues && {issues:a.issues})
     }))
   };
 }
@@ -750,17 +751,24 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
     const tradeFirst=trade && investments.length && (portfolio || scope==='positions' || scope==='cash') &&
       await section(false,undefined,true)==='menu';
     if (tradeFirst) await readTradeAccount(true);
+    async function returnHome(menu) {
+      if (menu) await section(false,state.address);
+      else await visit(state.address);
+      const again = await readDashboard(page,dashboardURL(page.url()),state.key,undefined,'accounts');
+      if (!again.inventory.home_balance_reconciled || inventory(again)!==state.inventory) throw new Blocked('inventory_changed');
+    }
     for (const [i, account] of investments.entries()) {
       if (i || tradeFirst) {
-        if (i) await visit(state.address);
-        else await section(false,state.address);
-        const again = await readDashboard(page,dashboardURL(page.url()),state.key,undefined,'accounts');
-        if (!again.inventory.home_balance_reconciled || inventory(again)!==state.inventory) throw new Blocked('inventory_changed');
+        await returnHome(!i);
       }
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
-      await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope, view => inventory(view) === state.inventory, progress);
-      if (scope !== 'snapshot') account.source = 'invest';
+      const issues = await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope,
+        view => inventory(view) === state.inventory, progress, () => returnHome(false));
+      if (scope !== 'snapshot') {
+        account.source = 'invest';
+        if (issues.length) account.issues = issues;
+      }
     }
     if (trade && !tradeFirst) await readTradeAccount(false);
     async function readTradeAccount(entered) {
