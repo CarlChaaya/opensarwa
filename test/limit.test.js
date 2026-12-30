@@ -32,51 +32,62 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
       };
     };
     function open(symbol) {
-      let side='Buy',mode='Dollars';
+      let side='Buy',mode='Dollars',by='Price - $';
       main.innerHTML='<h1>Name</h1><h3>'+symbol+'</h3><div>Your Holdings 3 Shares 3 Average Price $40.00</div>'+
         '<div role="radiogroup"><div role="radio" aria-checked="true">1D</div><div role="radio" aria-checked="false">1W</div></div><section></section>';
       const panel=main.querySelector('section'),$=css=>panel.querySelector(css);
       function draw() {
-        const limit=mode==='Limit';
+        const limit=/^(Limit|Stop|Trailing)/.test(mode), trailing=/^Trailing/.test(mode), priced=mode==='Limit'||mode==='Stop Limit';
         panel.innerHTML='<div><button style="width:99px" aria-selected="'+(side==='Buy')+'">Buy</button><button style="width:99px" aria-selected="'+(side==='Sell')+'">Sell</button></div>'+
-          '<button id="mode"><svg width="9" height="9"></svg>'+(limit?'Limit '+side+' Order':side+' In '+mode)+'</button>'+
-          (limit ? '<input id="price" placeholder="Limit price" aria-label="Limit price"><button><div>Expires</div><div>'+expires+'</div></button>'+
-            '<div>Extended hours</div><button aria-label="Learn more about Extended hours"></button><input type="checkbox" role="switch" '+extended+'>' : '<div>Market Closed</div>')+
+          '<button id="mode"><svg width="9" height="9"></svg>'+(limit?mode+' '+side+' Order':side+' In '+mode)+'</button>'+
+          (trailing ? '<button id="by"><div>Trail by</div><div>'+by+'</div></button><input id="trail" aria-label="Trail price">' : '')+
+          (/^Stop/.test(mode) ? '<input id="stop" aria-label="Stop price">' : '')+
+          (priced ? '<input id="price" placeholder="Limit price" aria-label="Limit price">' : '')+
+          (limit ? '<button id="expiry"><div>Expires</div><div>'+expires+'</div></button>'+
+            (['Limit','Stop'].includes(mode) ? '<div>Extended hours</div><button aria-label="Learn more about Extended hours"></button><input type="checkbox" role="switch" '+extended+'>' : '') : '<div>Market Closed</div>')+
           '<input id="size" placeholder="0"><div>'+symbol+' price</div><div>$50.00</div>'+
-          '<div>'+(mode==='Dollars'?'Estimated number of shares':'Estimated traded value')+'</div><div id="estimate">'+(mode==='Dollars'?'0':'-')+'</div>'+
+          '<div>'+(mode==='Dollars'?'Estimated number of shares':trailing?'Initial stop price':'Estimated traded value')+'</div><div id="estimate">'+(mode==='Dollars'?'0':'-')+'</div>'+
           '<div>Fee</div><button aria-label="Learn more about Fee"></button><div id="fee">$0.00</div>'+
           (side==='Buy'?'<div>Buying power</div><h2>$500.00</h2>':'<div>Positions</div><div>3 shares</div>')+
           '<button id="go" disabled aria-disabled="true">'+side+' '+symbol+'</button>';
         const [buy,sell]=panel.querySelectorAll('button');
         buy.onclick=()=>{side='Buy';mode='Dollars';draw();};
         sell.onclick=()=>{side='Sell';mode='Dollars';draw();};
+        const choose=(id,names,pick)=>{if ($(id)) $(id).onclick=()=>{
+          panel.insertAdjacentHTML('beforeend','<div role="radiogroup">'+names.map((name,i)=>'<div role="radio" aria-checked="'+!i+'">'+name+'</div>').join('')+'</div>');
+          for (const option of panel.querySelectorAll('[role=radio]')) option.onclick=()=>{pick(option.textContent);draw();};
+        };};
+        choose('#expiry',['Until next market close','Until I cancel (90 days)'],text=>{expires=/90/.test(text)?'90 days':'Market close';});
+        choose('#by',['Price - $','Percentage - %'],text=>{by=text;});
         $('#mode').onclick=()=>late ? setTimeout(menuOpen,400) : menuOpen();
         function menuOpen() {
           const s=side.toLowerCase(), opts=[[side+' In Shares',side+' '+symbol+' in shares at the best available price.'],
             [side+' In Dollars',side+' '+symbol+' in $ at the best available price starting at $1'],
             ['Limit '+side+' Order',side+' '+symbol+' at a '+(side==='Buy'?'maximum price or lower.':'minimum price or higher.')],
-            ['Stop '+side+' Order','If '+symbol+' moves to a fixed stop price, trigger a market '+s+'.'],
-            ['Stop Limit '+side+' Order','If '+symbol+' moves to a fixed stop price, trigger a limit '+s+'.']];
+            ['Stop '+side+' Order','If '+symbol+(side==='Buy'?' rises':' falls')+' to a fixed stop price, trigger a market '+s+'.'],
+            ['Stop Limit '+side+' Order','If '+symbol+(side==='Buy'?' rises':' falls')+' to a fixed stop price, trigger a limit '+s+'.'],
+            ['Trailing Stop '+side+' Order',side+'s at market price if it '+(side==='Buy'?'rises':'drops')+' by your trail amount.']];
           panel.insertAdjacentHTML('beforeend','<div role="radiogroup">'+opts.map(([a,b],i)=>
             '<div role="radio" aria-checked="'+(i===1)+'"><div>'+a+'</div><div>'+b+'</div>'+
-              (/^(Limit|Stop)/.test(a)?'<button aria-label="'+(help ?? 'Learn more about ')+a.toLowerCase()+'"></button>':'')+'</div>').join('')+menu+'</div>');
+              (/^(Limit|Stop|Trailing)/.test(a)?'<button aria-label="'+(help ?? 'Learn more about ')+a.toLowerCase()+'"></button>':'')+'</div>').join('')+menu+'</div>');
           for (const option of panel.querySelectorAll('[role=radio]')) option.onclick=()=>{
             const text=option.firstElementChild.textContent;
-            mode=/^Limit/.test(text)?'Limit':/Shares/.test(text)?'Shares':'Dollars';
-            if (/^Stop/.test(text)) window.placed=-1;
+            mode=/Shares/.test(text)?'Shares':/Dollars/.test(text)?'Dollars':text.replace(/ (Buy|Sell) Order$/,'');
             draw();
           };
         }
         const update=()=>{
-          const size=Number($('#size').value.replaceAll(',','')),price=limit?Number($('#price').value.replaceAll(',','')):50;
+          const size=Number($('#size').value.replaceAll(',','')),number=id=>Number($(id).value.replaceAll(',','')),
+            price=trailing?(number('#trail') && 50+(side==='Buy'?1:-1)*(by[0]==='P' && /%/.test(by)?.5:1)*number('#trail')):mode==='Limit'?number('#price'):limit?number('#stop') && (!priced || number('#price')) && number('#stop'):50;
           if (!size || !price) return;
           const usd=n=>'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-          $('#estimate').textContent=mode==='Dollars'?String(size/50):usd(size*price);
+          $('#estimate').textContent=mode==='Dollars'?String(size/50):trailing?usd(price):usd(size*price);
           $('#fee').textContent='$1.00';
           $('#go').disabled=false;$('#go').removeAttribute('aria-disabled');
         };
         $('#size').oninput=update;
-        if (limit) $('#price').oninput=e=>{
+        for (const id of ['#stop','#trail']) if ($(id)) $(id).oninput=update;
+        if (priced) $('#price').oninput=e=>{
           if (format) e.target.value=Number(e.target.value.replaceAll(',','')).toLocaleString('en-US',{minimumFractionDigits:2});
           update();
         };
@@ -90,6 +101,7 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
 const quick={evaluate:(...args)=>page.evaluate(...args),url:()=>page.url(),
   waitForFunction:(fn,args,opts)=>page.waitForFunction(fn,args,{...opts,timeout:1500})};
 const placed=()=>page.evaluate(()=>window.placed);
+const stop={account:'0123456789abcdef',symbol:'AAPL',side:'buy',type:'stop',qty:'2',stop_price:'60.00'};
 const limit={account:'0123456789abcdef',symbol:'AAPL',side:'buy',type:'limit',qty:'2',limit_price:'40.00'};
 
 test('ordinary company shares are found by exact ticker in Sarwa search',async()=>{
@@ -141,8 +153,8 @@ test('a price the site reformats is still the same price',async()=>{
   assert.equal(review.estimated_value.amount,'308.63');
 });
 
-test('extended hours, a longer expiry or a second limit option stop the order',async()=>{
-  for (const changes of [{help:'Buy with '},{extended:'checked'},{expires:'Good till cancelled'},
+test('extended hours or a second limit option stop the order',async()=>{
+  for (const changes of [{help:'Buy with '},{extended:'checked'},
     {menu:'<div role="radio" aria-checked="false"><div>Limit Buy Order</div><div>Buy AAPL at a maximum price or lower.</div></div>'}]) {
     await site(changes);
     await assert.rejects(reviewTicket(quick,limit),{message:'order_unverified'});
@@ -174,4 +186,92 @@ test('a limit order is sent once and its receipt must repeat the same terms',asy
   await site({receipt:receipt('$41.00')});
   await assert.rejects((await reviewTicket(page,limit)).submit(),{message:'order_uncertain'});
   assert.equal(await placed(),1);
+});
+
+const preview=async order=>(await reviewTicket(page,order,true)).review;
+const value=review=>[review.estimated_value.amount,review.checks];
+
+test('stop, stop limit and trailing stop previews use their own prices on both sides',async()=>{
+  for (const [order,expected] of [
+    [stop,['120.00','passed']],
+    [{...stop,side:'sell',stop_price:'40.00'},['80.00','passed']],
+    [{...stop,type:'stop_limit',limit_price:'61.00'},['120.00','passed']],
+    [{...stop,type:'stop_limit',side:'sell',stop_price:'40.00',limit_price:'39.00'},['80.00','passed']],
+    [{...stop,type:'trailing_stop',stop_price:undefined,trail_price:'5'},['110.00','passed']],
+    [{...stop,type:'trailing_stop',side:'sell',stop_price:undefined,trail_percent:'10'},['90.00','passed']]
+  ]) {
+    await site();
+    const review=await preview(order);
+    assert.deepEqual(value(review),expected,order.type+' '+order.side);
+    if (order.type==='trailing_stop') assert.equal(review.initial_stop_price.amount,order.side==='buy'?'55.00':'45.00');
+    const data={...review,source:'sarwa_trade',order,estimated_total:{amount:'1.00',currency:'USD'},submitted:false};
+    assert.ok(tradeOperations()[0].output.safeParse({schema_version:1,status:'ok',data:JSON.parse(JSON.stringify(data)),error:null}).success);
+    assert.equal(await placed(),0);
+  }
+});
+
+test('a stop that would trigger at once is flagged and never sent',async()=>{
+  for (const order of [{...stop,stop_price:'50.00'},{...stop,side:'sell',stop_price:'55.00'}]) {
+    await site();
+    assert.equal((await preview(order)).checks,'stop_already_reached');
+    await site();
+    await assert.rejects(reviewTicket(quick,order),{message:'order_unverified'});
+    assert.equal(await placed(),0);
+  }
+});
+
+test('a stop limit buy needs enough funds for its limit, not only its stop',async()=>{
+  await site();
+  // Two shares cost $120 at the stop and up to $600 at the limit. Funds are $500.
+  assert.deepEqual(value(await preview({...stop,type:'stop_limit',limit_price:'300.00'})),['120.00','insufficient_buying_power']);
+});
+
+test('orders last until market close unless 90 days is requested',async()=>{
+  for (const [order,label] of [[{...stop,time_in_force:'gtc'},'90 days'],[{...limit,time_in_force:'gtc'},'90 days'],[{...limit,time_in_force:'day'},'Market close']]) {
+    await site();
+    assert.equal((await preview(order)).checks,'passed');
+    assert.equal(await page.locator('#expiry').innerText().then(s=>s.split('\n').at(-1)),label);
+  }
+  // A saved 90 day choice is switched back for a day order.
+  await site({expires:'90 days'});
+  assert.equal((await preview(stop)).checks,'passed');
+  assert.match(await page.locator('#expiry').innerText(),/Market close/);
+});
+
+test('a changed stop, trail unit or expiry before submission is never sent',async()=>{
+  const trailing={...stop,type:'trailing_stop',stop_price:undefined,trail_price:'5'};
+  for (const [order,change] of [[stop,()=>{document.querySelector('#stop').value='51.00';}],
+    [stop,()=>{document.querySelector('[role=switch]').checked=true;}],
+    [stop,()=>{document.querySelector('#expiry').lastElementChild.textContent='90 days';}],
+    [trailing,()=>{document.querySelector('#by').lastElementChild.textContent='Percentage - %';}]]) {
+    await site();
+    const ticket=await reviewTicket(page,order);
+    await page.evaluate(change);
+    await assert.rejects(ticket.submit(),{message:'order_changed'});
+    assert.equal(await placed(),0);
+  }
+});
+
+test('a stop order is sent once and its receipt must repeat the stop price',async()=>{
+  const line=(a,b)=>'<div><span>'+a+'</span><span>'+b+'</span></div>';
+  const receipt=(type,price)=>'<h2>Order submitted</h2>'+line('Symbol','AAPL')+line('Order type',type)+line('Quantity','2')+
+    line('Stop price',price)+line('Order ID','stop-1')+line('Status','Pending');
+  await site({receipt:receipt('Stop buy','$60.00')});
+  assert.deepEqual(await (await reviewTicket(page,stop)).submit(),{order_id:'stop-1',status:'pending'});
+  assert.equal(await placed(),1);
+  for (const shown of [['Stop buy','$61.00'],['Market buy','$60.00'],['Stop limit buy','$60.00']]) {
+    await site({receipt:receipt(...shown)});
+    await assert.rejects((await reviewTicket(page,stop)).submit(),{message:'order_uncertain'});
+    assert.equal(await placed(),1);
+  }
+});
+
+test('incomplete or mixed price fields are rejected before the browser opens',async()=>{
+  const {params}=tradeOperations()[0], valid=order=>params.safeParse(order).success, base={symbol:'AAPL',side:'buy',qty:'1'};
+  for (const order of [{type:'stop',stop_price:'5'},{type:'stop_limit',stop_price:'5',limit_price:'6'},{type:'trailing_stop',trail_price:'1'},
+    {type:'trailing_stop',trail_percent:'2.5',time_in_force:'gtc'},{type:'limit',limit_price:'5'},{type:'market'}]) assert.ok(valid({...base,...order}),order.type);
+  for (const order of [{type:'stop'},{type:'stop',limit_price:'5'},{type:'stop',stop_price:'5',limit_price:'5'},{type:'stop_limit',stop_price:'5'},
+    {type:'trailing_stop'},{type:'trailing_stop',trail_price:'1',trail_percent:'1'},{type:'trailing_stop',trail_percent:'100'},
+    {type:'limit',limit_price:'5',stop_price:'5'},{type:'market',stop_price:'5'},{type:'market',time_in_force:'gtc'},
+    {type:'stop',stop_price:'5',qty:undefined,notional:'20'}]) assert.ok(!valid({...base,...order}),JSON.stringify(order));
 });

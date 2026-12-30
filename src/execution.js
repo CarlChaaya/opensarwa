@@ -31,6 +31,7 @@ const instruction=params.safeExtend({client_order_id:clientId,type:order.shape.t
 const details=receipt.extend({
   symbol:order.shape.symbol,side:order.shape.side,type:order.shape.type,
   qty:shares.nullable(),notional:decimal.nullable(),limit_price:decimal.nullable(),
+  stop_price:decimal.optional(),trail_price:decimal.optional(),trail_percent:decimal.optional(),
   filled_qty:shares.nullable(),average_fill_price:receipt.shape.average_fill_price.unwrap().nullable()
 });
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -58,7 +59,10 @@ function ownOrder(account,client_order_id) {
 // storing symbols, quantities, client references or account IDs in plaintext.
 function terms(order) {
   const normalized=n=>n?.includes('.') ? n.replace(/0+$/,'').replace(/\.$/,'') : n;
-  return digest([order.symbol,order.side,order.type,...[order.qty,order.notional,order.limit_price].map(normalized)]);
+  // Keep the earlier digest for market and limit orders already recorded.
+  const extra=[order.stop_price,order.trail_price,order.trail_percent];
+  return digest([order.symbol,order.side,order.type,...[order.qty,order.notional,order.limit_price,
+    ...(extra.some(Boolean) ? extra.map(v=>v ?? null) : [])].map(normalized)]);
 }
 
 function estimatedTotal(side,review) {
@@ -71,11 +75,17 @@ function estimatedTotal(side,review) {
   return {amount:raw.slice(0,-8)+'.'+raw.slice(-8).replace(/0+$/,'').padEnd(2,'0'),currency:'USD'};
 }
 
+const priceTerms=o=>o.type==='limit' ? 'Limit '+o.limit_price+' USD per share' : [
+  o.type.replace('_',' ').replace(/^./,c=>c.toUpperCase()),
+  o.stop_price && 'triggers at '+o.stop_price+' USD',o.limit_price && 'limit '+o.limit_price+' USD per share',
+  o.trail_price && 'trails by '+o.trail_price+' USD',o.trail_percent && 'trails by '+o.trail_percent+'%'
+].filter(Boolean).join(' · ');
+
 function summary(o,r) {
   if (o.id) return [
     'CANCEL REAL ORDER · Sarwa Trade · Account '+o.account,
     'Order '+o.id+' · '+r.side.toUpperCase()+' '+r.symbol+' · '+(r.qty ? r.qty+' shares' : r.notional+' USD'),
-    (r.limit_price ? 'Limit '+r.limit_price+' USD' : 'Market')+' · '+r.status+' · Filled shares '+(r.filled_qty ?? 'unknown'),
+    (r.type==='market' ? 'Market' : priceTerms(r))+' · '+r.status+' · Filled shares '+(r.filled_qty ?? 'unknown'),
     'An order may still fill before Sarwa confirms the cancellation.'
   ];
   const size=o.qty ? o.qty+' shares' : o.notional+' USD';
@@ -85,7 +95,8 @@ function summary(o,r) {
     (r.available_shares ? ' · Shares available '+r.available_shares : ' · Available shares unverified.'));
   if (r.price) {
     const buying=o.side==='buy';
-    quoted.push(o.limit_price ? 'Current price '+r.price.amount+' USD per share · Expires at market close' :
+    quoted.push(o.type!=='market' ? 'Current price '+r.price.amount+' USD per share · '+
+      (o.time_in_force==='gtc' ? 'Lasts until cancelled, up to 90 days' : 'Expires at market close') :
       'Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
       (buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
         estimatedTotal(o.side,r).amount+' USD',
@@ -93,7 +104,9 @@ function summary(o,r) {
   }
   return [
     'REAL MONEY · Sarwa Trade · Account '+o.account,
-    o.side.toUpperCase()+' '+o.symbol+' · '+size+' · '+(o.limit_price ? 'Limit '+o.limit_price+' USD per share' : 'Market price can change'),
+    o.side.toUpperCase()+' '+o.symbol+' · '+size+' · '+(o.type==='market' ? 'Market price can change' : priceTerms(o)),
+    ...(r.initial_stop_price ? ['First trigger price '+r.initial_stop_price.amount+' USD'] : []),
+    ...(['stop','trailing_stop'].includes(o.type) ? ['Once triggered this is a market order. The fill price can be worse than the trigger.'] : []),
     'Estimated value '+r.estimated_value.amount+' USD · Fee '+r.fee.amount+' USD',
     ...quoted,
     'Client order ID '+o.client_order_id,
@@ -208,9 +221,10 @@ export function tradeOperations(mode='trade') {
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
-    description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. The single Trade account is selected automatically. Never submits.',
+    description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. Types: market, limit, stop, stop_limit and trailing_stop. The single Trade account is selected automatically. Never submits.',
     data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,fee:money,estimated_shares:decimal.optional(),
-      checks:z.enum(['passed','insufficient_buying_power','insufficient_shares']),
+      checks:z.enum(['passed','insufficient_buying_power','insufficient_shares','stop_already_reached']),
+      initial_stop_price:money.optional().describe('First trigger price of a trailing stop.'),
       market_status:z.enum(['open','closed']).optional(),
       position_qty:shares.optional().describe('Displayed holding. Some shares may be reserved.'),
       buying_power:money.optional(),available_shares:decimal.optional(),price:money.optional(),submitted:z.literal(false)}),

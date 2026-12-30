@@ -5,11 +5,19 @@ const quantity = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/).regex(/
 const dollars = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).regex(/[1-9]/);
 export const order = input({
   symbol:z.string().regex(/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/),
-  side:z.enum(['buy','sell']), type:z.enum(['market','limit']),
-  qty:quantity.optional(), notional:dollars.optional(), limit_price:dollars.optional()
-}).refine(o => (o.qty !== undefined) !== (o.notional !== undefined) &&
-  (o.type === 'limit' ? o.limit_price !== undefined && o.qty !== undefined : o.limit_price === undefined),
-  'Choose shares or a USD market amount. A limit requires shares and a USD limit price.');
+  side:z.enum(['buy','sell']), type:z.enum(['market','limit','stop','stop_limit','trailing_stop']),
+  qty:quantity.optional(), notional:dollars.optional(), limit_price:dollars.optional(),
+  stop_price:dollars.optional().describe('USD price that triggers a stop or stop_limit order.'),
+  trail_price:dollars.optional().describe('USD distance for a trailing_stop. Choose this or trail_percent.'),
+  trail_percent:z.string().regex(/^(?:0|[1-9]\d?)(?:\.\d{1,2})?$/).regex(/[1-9]/).optional().describe('Percentage distance for a trailing_stop.'),
+  time_in_force:z.enum(['day','gtc']).optional().describe('Default day, until the next market close. gtc lasts up to 90 days. Not for market orders.')
+}).refine(o => (o.qty !== undefined) !== (o.notional !== undefined) && (o.type === 'market' || o.qty !== undefined),
+  'Choose shares, or a USD amount for a market order.').refine(o =>
+  (o.limit_price !== undefined) === ['limit','stop_limit'].includes(o.type) &&
+  (o.stop_price !== undefined) === ['stop','stop_limit'].includes(o.type) &&
+  [o.trail_price,o.trail_percent].filter(v => v !== undefined).length === (o.type === 'trailing_stop' ? 1 : 0) &&
+  (o.type !== 'market' || o.time_in_force === undefined),
+  'A limit needs limit_price, a stop needs stop_price, a stop_limit needs both, and a trailing_stop needs trail_price or trail_percent.');
 
 // Show the exact share quantity × limit price before fees. No price feed,
 // browser, account, journal or provider is involved in preparing a draft.
@@ -26,12 +34,12 @@ function gross(qty,price) {
 const review = 'Enter and confirm the order yourself in Sarwa Trade. Check the symbol, side, quantity or USD amount, price, fees and account. No order was sent.';
 export const prepare = operation({
   command:'orders prepare', name:'sarwa_prepare_order', params:order, partial:false,
-  description:'Prepare an unsent stock or ETF order draft locally. Enter shares as qty or USD as notional for a market order. Limit orders require qty and limit_price. No validation of tradability, funds, fees or execution. Never describe a draft as submitted.',
+  description:'Prepare an unsent stock or ETF order draft locally. Enter shares as qty or USD as notional for a market order. Other types require qty and their price fields. No validation of tradability, funds, fees or execution. Never describe a draft as submitted.',
   data:z.strictObject({status:z.literal('draft'),submitted:z.literal(false),currency:z.literal('USD'),
     order,gross_at_limit:money.nullable(),review:z.literal(review)}),
   execute:order => ({
     status:'draft',submitted:false,currency:'USD',order,
-    gross_at_limit:order.type === 'limit' ? gross(order.qty,order.limit_price) : null, review
+    gross_at_limit:order.limit_price ? gross(order.qty,order.limit_price) : null, review
   })
 });
 

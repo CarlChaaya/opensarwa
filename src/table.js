@@ -74,6 +74,8 @@ export function table(data) {
     const {symbol,side,type,qty,notional,limit_price} = data.order;
     const size = qty ? qty + ' shares' : notional + ' USD';
     const lines = ['Order draft · Not submitted',label(side) + ' ' + symbol + ' · ' + size + ' · ' + label(type)];
+    if (data.order.stop_price) lines.push('Triggers at ' + data.order.stop_price + ' USD');
+    if (data.order.trail_price || data.order.trail_percent) lines.push('Trails by ' + (data.order.trail_price ? data.order.trail_price + ' USD' : data.order.trail_percent + '%'));
     if (limit_price) lines.push('Limit ' + limit_price + ' USD per share · Gross at limit before fees ' + display(data.gross_at_limit));
     return [...lines,data.review,'Open Sarwa Trade manually with opensarwa review --trade'].join('\n');
   }
