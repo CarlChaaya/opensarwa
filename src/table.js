@@ -55,6 +55,12 @@ export function table(data) {
     return (data.symbol ? data.symbol+' price' : 'Trade account value')+' · '+data.period.toUpperCase()+'\n'+records(rows)+
       '\n'+(data.symbol ? 'Prices' : 'Balance includes deposits. Values')+' as shown on Sarwa\'s chart. Retrieved '+data.retrieved_at;
   }
+  if (data.expirations) {
+    const title=data.symbol+' options';
+    if (!data.contracts) return title+' · Expiration dates\n'+data.expirations.join('\n')+'\nAdd --expiry <date> to see contracts.';
+    return title+' · '+label(data.type)+'s expiring '+data.expiry+'\n'+records(data.contracts,'none')+
+      (data.details ? '\n\n'+details(data.details,'none') : '')+'\nIndicative prices per share. Retrieved '+data.retrieved_at;
+  }
   if (data.source==='sarwa_trade') {
     if (data.scope==='pending' && data.orders?.length===0) return 'No pending orders shown. This view excludes order history and recurring orders.';
     if (data.orders) return 'Sarwa Trade · Visible orders only\n'+records(data.orders)+'\nRefresh an order with opensarwa trade get --account '+data.account+' --id ORDER_ID';

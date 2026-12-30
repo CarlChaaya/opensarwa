@@ -42,6 +42,7 @@ const guides={
   paper:'opensarwa paper accounts list\nopensarwa paper positions list\nopensarwa paper orders preview | submit | get | list | cancel | replace\nopensarwa paper market step\nSynthetic TEST and FUND quotes only.',
   trade:`opensarwa trade quote <ticker>
 opensarwa trade history <ticker> [--period 1d|1w|1m|3m|1y|2y|5y]
+opensarwa trade options <ticker> [--expiry <date>] [--type call|put] [--strike <price>]
 opensarwa trade preview <ticker> --side buy --notional <USD>
 opensarwa trade list --account <account-id>
 opensarwa trade get --account <account-id> (--id <order-id> | --client-order-id <reference>)
@@ -62,6 +63,7 @@ Check access with opensarwa status. Turn it off with opensarwa live disable.
 
 opensarwa live quote <ticker>
 opensarwa live history <ticker> [--period 1d|1w|1m|3m|1y|2y|5y]
+opensarwa live options <ticker> [--expiry <date>] [--type call|put] [--strike <price>]
 opensarwa live preview <ticker> --side buy --notional <USD>
 opensarwa live list
 opensarwa live get (--id <order-id> | --client-order-id <reference>)
@@ -133,7 +135,7 @@ async function dispatch(args) {
     }
     if (['--help','-h'].includes(flags.at(-1)) &&
         (flags.length === 1 || (flags.length === 2 && !flags[0].startsWith('-')))) return usage(op,paper);
-    if (['trade quote','trade history','live history','trade preview','trade submit','live quote','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
+    if (['trade quote','trade history','live history','trade options','live options','trade preview','trade submit','live quote','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
       flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
     }
     return op.call(parseOptions(op,flags));

@@ -9,6 +9,7 @@ import { isCrypto, order, unit } from './orders.js';
 import { macApproval, positionCheck, withTradeSession } from './session.js';
 import { readTrade } from './trade.js';
 import { pricePeriods, readChart } from './chart.js';
+import { readOptions } from './options.js';
 import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
@@ -234,6 +235,31 @@ export function tradeOperations(mode='trade') {
       return {source:'sarwa_trade',symbol,period,retrieved_at:new Date().toISOString(),points};
     }),live)
   });
+  const optional=value=>value.nullable();
+  const options=operation({
+    command:prefix+'options',name:'sarwa_get_options',partial:false,
+    params:input({symbol:params.shape.symbol,expiry:z.iso.date().optional().describe('One of the listed expirations. Omit to list them.'),
+      type:z.enum(['call','put']).default('call'),
+      strike:z.string().regex(/^(?:0|[1-9]\d{0,6})(?:\.\d{1,3})?$/).optional().describe('Adds bid, ask and greeks for one contract. Needs expiry.'),
+      account:id.optional()}).refine(o=>!o.strike || !!o.expiry,'A strike needs an expiry.')
+      .refine(o=>!isCrypto(o.symbol),'Options cover stocks and ETFs only.'),
+    description:'Read the options Sarwa lists for one stock or ETF. Alone it returns expiration dates. With expiry it returns every call or put with its strike, buy price and breakeven. Add strike for bid, ask, volume and greeks. Prices are indicative and per share, normally 100 shares per contract. Cannot order options.',
+    data:z.strictObject({source,symbol:order.shape.symbol,type:z.enum(['call','put']).optional(),expiry:z.iso.date().optional(),
+      retrieved_at:z.iso.datetime(),expirations:z.array(z.iso.date()).min(1).max(100),
+      contracts:z.array(z.strictObject({strike:money,price:optional(money),breakeven:optional(money),
+        to_breakeven_percent:optional(decimal),change_percent:optional(decimal)})).max(1000).optional(),
+      details:z.strictObject({bid:optional(money),bid_size:optional(decimal),ask:optional(money),ask_size:optional(decimal),
+        mark:optional(money),last_trade:optional(money),previous_close:optional(money),day_high:optional(money),day_low:optional(money),
+        volume:optional(decimal),open_interest:optional(decimal),implied_volatility_percent:optional(decimal),
+        delta:optional(decimal),gamma:optional(decimal),theta:optional(decimal),vega:optional(decimal),rho:optional(decimal)}).optional()}),
+    execute:({symbol,expiry,type,strike,account})=>withTradeSession(account,open=>open(async (page,validate)=>{
+      await reviewTicket(page,{symbol,side:'buy',type:'market',quote:true},true);
+      validate();
+      const shown=await readOptions(page,{symbol,expiry,type,strike});
+      validate();
+      return {source:'sarwa_trade',symbol,...(expiry && {type,expiry}),retrieved_at:new Date().toISOString(),...shown};
+    }),live)
+  });
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
@@ -299,7 +325,7 @@ export function tradeOperations(mode='trade') {
   });
   return [{...preview,method:'previewOrder'},{...place,method:'submitOrder',write:true},
     {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true},
-    {...quote,method:'getQuote'},{...history,method:'getPriceHistory'}];
+    {...quote,method:'getQuote'},{...history,method:'getPriceHistory'},{...options,method:'getOptions'}];
 }
 
 export function createTradingClient(mode='trade') {
