@@ -8,7 +8,14 @@ Orders go through the Trade ticket on the Sarwa website. [Practice with paper tr
 | [Supervised](#supervised-trading) | `opensarwa trade` | You confirm it yourself. |
 | [Direct](#direct-live-trading) | `opensarwa live` | No confirmation. You enable it once per login. |
 
-Supported: market orders by dollars or shares, limit orders by shares, order status, visible pending orders and cancellation. Not supported: stop orders, options, crypto and replacing a real order.
+| | Stocks and ETFs | Crypto | Options |
+| --- | --- | --- | --- |
+| Current and past prices | Yes | Yes | Current only |
+| Market order | Yes | Yes | No |
+| Limit order | Yes | Yes | No |
+| Stop, stop limit and trailing stop | Yes | No | No |
+
+You can also check an order, list visible pending orders and cancel one. OpenSarwa cannot place recurring orders or change an order that is already open.
 
 ## Supervised trading
 
@@ -23,6 +30,26 @@ opensarwa trade quote SYMBOL
 ```
 
 This reads the USD price on the Sarwa ticket and whether the market is open, when shown. It enters no order. The price may be delayed and is not a guaranteed fill price.
+
+For crypto, use the USD pair, such as `BTCUSD` or `ETHUSD`. `BTC` alone is an ETF.
+
+**Past prices** come from the chart on Sarwa. They suit a trend, not an exact fill.
+
+```sh
+opensarwa trade history SYMBOL --period 1y
+```
+
+Stocks and ETFs offer `1d`, `1w`, `1m`, `3m`, `1y`, `2y` and `5y`. Crypto offers `6h`, `24h`, `1w`, `1m`, `3m`, `1y` and `2y`. Points are daily for `1m` and `3m`, and weekly from `1y`. Long periods can take a minute.
+
+### Look up options
+
+```sh
+opensarwa trade options SYMBOL
+opensarwa trade options SYMBOL --expiry 2027-01-15 --type put
+opensarwa trade options SYMBOL --expiry 2027-01-15 --type put --strike 150
+```
+
+The first command lists expiration dates. The second lists every strike for one date, with its price, breakeven and change. The third adds the bid, ask, volume, open interest and greeks for one contract. Prices are indicative and per share. A contract normally covers 100 shares. OpenSarwa only reads options and cannot order them.
 
 ### Preview an order
 
@@ -40,7 +67,11 @@ When the ticket shows market hours, `market_status` is `open` or `closed`. An ab
 | --- | --- |
 | Buy an amount in USD | Use `--side buy --notional 20`. Check the fee and total cost. |
 | Buy or sell by share count | Use `--qty` with the number of shares you intend to trade. Sales require a share quantity. |
-| Limit the price | Use `--type limit --qty SHARES --limit-price PRICE`. The order lasts until the market closes and never trades in extended hours. The estimate uses your limit, not the current price. OpenSarwa stops if the ticket shows other settings. |
+| Limit the price | Use `--type limit --qty SHARES --limit-price PRICE`. The estimate uses your limit, not the current price. |
+| Trigger at a price | Use `--type stop --qty SHARES --stop-price PRICE`. It becomes a market order once triggered, so the fill can be worse than the stop. |
+| Trigger, then limit | Use `--type stop_limit --qty SHARES --stop-price PRICE --limit-price PRICE`. It may not fill at all. |
+| Follow the price | Use `--type trailing_stop --qty SHARES` with `--trail-price USD` or `--trail-percent PERCENT`. The preview shows the first trigger price. |
+| Keep an order open | These orders last until the market closes and never trade in extended hours. Add `--time-in-force gtc` to keep one for up to 90 days. |
 | Check status | Use the order ID from Sarwa. An accepted or pending order may still change. |
 
 **Preview a sale by shares.** Replace `SYMBOL` with the ticker of a holding and choose your own quantity. This example previews half a share and sends no order.
@@ -49,6 +80,8 @@ When the ticket shows market hours, `market_status` is `open` or `closed`. An ab
 opensarwa trade preview SYMBOL --side sell --qty 0.5
 ```
 
+- **Stop already reached.** `stop_already_reached` in `checks` means the stop is on the wrong side of the current price, so Sarwa would trigger it at once. OpenSarwa will not submit it.
+- **Crypto.** Use the USD pair with `--notional`, or `--qty` for units. Market and limit orders are supported, and a limit always lasts up to 90 days. Sarwa shows no fee on the crypto ticket, so `fee` is absent and the price can already include one. Selling crypto has not been tried on a real account yet, so preview it first.
 - **Position and availability.** `position_qty` is the holding shown under **Positions**. It does not establish how many shares are reserved or available to sell. `available_shares` appears only when Sarwa explicitly shows a tradable quantity. Check availability in Sarwa before selling.
 - **Choosing Sell.** On supported tickets, OpenSarwa can use a paired Buy/Sell switch while the size is zero and a separate `Buy SYMBOL` action is disabled. If the switch is missing or inactive, you may see `trade_sell_unavailable`. Sell may stay inactive without a holding.
 - **Unrecognized controls.** `trade_side_unverified` means OpenSarwa could not safely distinguish the selector from an order action. It stops before pressing the ambiguous control. A successful buy preview cannot establish that a sale will work.
@@ -190,7 +223,7 @@ The CLI and paper MCP server share a journal in `~/.opensarwa-paper`. Only use s
 
 ## Prepare an order
 
-Your agent can draft a stock or ETF order. **Drafts never send an order.**
+Your agent can draft a stock, ETF or crypto order. **Drafts never send an order.**
 
 ### Prepare an unsent order and review it in Sarwa Trade
 

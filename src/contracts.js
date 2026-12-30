@@ -25,7 +25,7 @@ function invalidArguments(issues, shape) {
 
 // A top-level object lets the MCP SDK advertise an output schema, including
 // the structured error case validated by clients even when isError is true.
-export function operation({command, name, description, params = input({}), data, execute, fromPortfolio, partial = true, dashboard = false}) {
+export function operation({command, name, description, params = input({}), data, execute, fromPortfolio, partial = true, dashboard = false, ownSession = false}) {
   if (dashboard) {
     params = params.safeExtend({
       refresh:z.boolean().optional().describe('Force a new dashboard read. Otherwise a result up to 10 seconds old may be reused.')
@@ -60,6 +60,8 @@ export function operation({command, name, description, params = input({}), data,
         return checked.data;
       }
       const perform=async read=>checkedResult(await execute(parsed.data,read,signal));
+      // These reads open their own page, so a shared browser has to step aside.
+      if (ownSession && session) return session.aside(() => perform());
       if (!dashboard || !session) return perform();
       const {refresh,...filters} = parsed.data;
       const project=fromPortfolio && (portfolio=>{

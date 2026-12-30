@@ -52,7 +52,7 @@ const checkLimits='Trade limits unavailable. Open Total Cash in Sarwa Trade for 
 export function table(data) {
   if (data.points) {
     const rows=data.points.map(({date,time,...values})=>({date:[date,time].filter(Boolean).join(' '),...values}));
-    return (data.symbol ? data.symbol+' price' : 'Trade account value')+' · '+data.period.toUpperCase()+'\n'+records(rows)+
+    return (data.symbol ? data.symbol+' price' : label(data.source)+' account value')+' · '+data.period.toUpperCase()+'\n'+records(rows)+
       '\n'+(data.symbol ? 'Prices' : 'Balance includes deposits. Values')+' as shown on Sarwa\'s chart. Retrieved '+data.retrieved_at;
   }
   if (data.expirations) {

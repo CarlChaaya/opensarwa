@@ -7,7 +7,8 @@ const maxAnswers = 8;
 // Reuse only validated answers in the same locked browser and approval.
 export function createReader() {
   const queue = [];
-  let worker, wake, closed = false;
+  let worker, wake, running, closed = false;
+  let turn = Promise.resolve();
 
   async function pause(onIdle) {
     let timer, clear;
@@ -88,6 +89,7 @@ export function createReader() {
 
   async function drain() {
     try {
+      while (running) await running;
       while (queue.length && !closed) await withReader(serve);
     } catch (error) {
       rejectAll(error);
@@ -107,10 +109,24 @@ export function createReader() {
         worker ??= drain();
       });
     },
+    // Run a read that needs the saved login for itself. Finish waiting reads
+    // first and hold back new ones until it is done.
+    aside(task) {
+      const result = turn.then(async () => {
+        while (worker) { wake?.(); await worker; }
+        if (closed) throw new Blocked('client_closed');
+        const read = task();
+        running = read.catch(() => {}).finally(() => { running = undefined; });
+        return read;
+      });
+      turn = result.catch(() => {}).then(() => running);
+      return result;
+    },
     async close() {
       closed = true;
       wake?.();
       await worker;
+      await running;
     }
   };
 }

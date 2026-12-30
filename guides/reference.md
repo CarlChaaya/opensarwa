@@ -11,6 +11,8 @@
 | Up to five recent events per account too | `opensarwa portfolio --activity-limit 5` |
 | A single account | `opensarwa portfolio --account ACCOUNT_ID` |
 | A fresh dashboard read | `opensarwa portfolio --refresh` |
+| Your Trade account value over time | `opensarwa portfolio history --period 1y` |
+| An Invest account over time | `opensarwa portfolio history --account ACCOUNT_ID` |
 
 **How much can I trade with?** Look for **Equity buying power** under Trade. It overlaps with cash and withdrawable cash, so never add them together. Managed Invest cash stays in Invest.
 
@@ -21,6 +23,8 @@ opensarwa activities list --history --from 2025-01-01
 ```
 
 These commands display private information. Use `opensarwa review` to compare it with the site. The review window has normal account rights. Close it when you finish. Reads run on request.
+
+**How has my account done?** `portfolio history` returns the balance and earnings Sarwa's chart shows for each date. Choose `1w`, `1m`, `3m`, `ytd`, `1y` or `all`. The balance includes deposits, so use earnings to judge performance. Long periods can skip days and take a minute. The latest point can still move.
 
 **How to check the numbers.** The Home check compares the sum of the account balances with the dashboard total. The holdings check compares cash plus visible investments with the balance of each account separately. If the second check fails, use the verified dashboard balance and avoid summing holdings. Missing rows or amounts are unknown.
 
@@ -34,7 +38,7 @@ These commands display private information. Use `opensarwa review` to compare it
 
 The Home total is shown only when the visible balances reconcile. It can include joint accounts and different valuation times. Cash is already part of account value. Buying power, unsettled funds and [cash available to withdraw](https://help.sarwa.co/hc/en-us/articles/4410507848721-Why-is-my-Available-to-Withdraw-balance-less-than-my-cash-balance) have different meanings.
 
-Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest and Trade activity. OpenSarwa cannot establish live open orders or historical portfolio performance from those views.
+Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest and Trade activity. OpenSarwa cannot establish live open orders from those views.
 
 ## Check the connection without displaying amounts
 
@@ -46,7 +50,7 @@ opensarwa verify --saved
 
 For a Trade check, run `opensarwa doctor --trade`. It uses your saved session to check Trade holdings and the Orders screen. It reports compatibility and timing without displaying financial amounts or order IDs. It cannot establish whether a real order will succeed.
 
-To check a stock or ETF ticket, use `opensarwa doctor --trade SYMBOL` with its ticker. OpenSarwa checks the empty form and can open the order type menu. It leaves the side and size untouched.
+To check a stock, ETF or crypto ticket, use `opensarwa doctor --trade SYMBOL` with its ticker. OpenSarwa checks the empty form and can open the order type menu. It leaves the side and size untouched.
 
 For a **one-time check** without saving a sign-in, use `opensarwa verify` instead. It asks for a new sign-in each time and leaves existing approval alone. On a Mac with Swift command line tools, `opensarwa verify --guided` displays prompts. **Check once** is the last click.
 
@@ -68,7 +72,7 @@ In JSON output, `checked` means the check ran. Look for `matched` or `matched_af
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -100,13 +104,18 @@ try {
 | `cash` | `getCash({account})` | `sarwa_get_cash` |
 | `positions list` | `listPositions({account})` | `sarwa_list_positions` |
 | `activities list` | `listActivities({account, from, to, limit, history})` | `sarwa_list_activities` |
+| `portfolio history` | `getPortfolioHistory({period, account})` | `sarwa_get_portfolio_history` |
+| `trade quote` | `getQuote({symbol})` | `sarwa_get_quote` |
+| `trade history` | `getPriceHistory({symbol, period})` | `sarwa_get_price_history` |
+| `trade options` | `getOptions({symbol, expiry, type, strike})` | `sarwa_get_options` |
 | `orders prepare` | `prepareOrder({symbol, side, type, qty, limit_price})` | `sarwa_prepare_order` |
 
 Use `createTradingClient()` or `mcp --trade` for supervised orders. For [direct orders](trading.md#direct-live-trading), choose `createLiveClient()` or `mcp --live` and replace the CLI prefix `trade` with `live`.
 
+These clients have every read above, plus orders.
+
 | CLI | Node.js | MCP |
 | --- | --- | --- |
-| `trade quote` | `getQuote({symbol})` | `sarwa_get_quote` |
 | `trade preview` | `previewOrder(order)` | `sarwa_preview_order` |
 | `trade submit` | `submitOrder(order)` | `sarwa_submit_order` |
 | `trade list` | `listOrders({account})` | `sarwa_list_orders` |
@@ -178,4 +187,4 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.22.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.
+The last command creates `opensarwa-0.4.0-rc.23.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.

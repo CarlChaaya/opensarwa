@@ -732,6 +732,43 @@ test('a quote needs a verified login, takes a ticker and leaves no order record'
   assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
 });
 
+test('read-only clients quote prices between other reads and still have no order tools',async t=>{
+  const {setup,home,env,prefix}=fixture(t);
+  await setup();
+  const changes={...env,TEST_TICKET:'inline'};
+  const client=new Client({name:'reads',version:'1'});
+  const invoke=async (name,args={})=>(await client.callTool({name,arguments:args})).structuredContent;
+  try{
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:changes,stderr:'pipe'}));
+    const {tools}=await client.listTools();
+    for (const name of ['sarwa_get_quote','sarwa_get_price_history','sarwa_get_options']) {
+      assert.equal(tools.find(tool=>tool.name===name)?.annotations.readOnlyHint,true,name);
+    }
+    assert.ok(tools.every(({name})=>!/submit|cancel|preview/.test(name)));
+    // Every call uses the same saved login, so none may be turned away.
+    const results=await Promise.all([invoke('sarwa_list_accounts'),invoke('sarwa_get_quote',{symbol:'XYZ'}),
+      invoke('sarwa_list_accounts',{refresh:true}),invoke('sarwa_get_quote',{symbol:'XYZ'})]);
+    assert.deepEqual(results.map(r=>r.error),[null,null,null,null]);
+    assert.equal(results[1].data.price.amount,'100.00');
+    assert.equal((await invoke('sarwa_list_accounts')).error,null);
+  }finally{await client.close();}
+  const code=`
+    import assert from 'node:assert/strict';
+    import {createClient,getQuote} from 'opensarwa';
+    const client=createClient();
+    const [accounts,quote]=await Promise.all([client.listAccounts(),client.getQuote({symbol:'XYZ'})]);
+    assert.equal(accounts.error,null);
+    assert.equal(quote.data.price.amount,'100.00');
+    assert.equal(client.submitOrder,undefined);
+    await client.close();
+    assert.equal((await client.getQuote({symbol:'XYZ'})).error.reason,'client_closed');
+    assert.equal((await getQuote({symbol:'XYZ'})).data.price.amount,'100.00');
+  `;
+  const child=spawn(process.execPath,['--import','./test/offline.js','--input-type=module','-e',code],{env:changes,stdio:'inherit'});
+  assert.equal((await once(child,'close'))[0],0);
+  assert.ok(!readdirSync(home).includes('.opensarwa-orders'));
+});
+
 test('price history and portfolio history work through the CLI and MCP without an order record',async t=>{
   const {setup,run,home,env,prefix}=fixture(t);
   assert.equal((await run(['trade','history','XYZ'])).result.error.reason,'permission_required');

@@ -746,10 +746,16 @@ async function readApproved(page,state,scope,alias,options={}) {
     }
     if (scope === 'accounts') return result;
     if (scope === 'value_history') {
+      const chosen = alias && result.accounts[0];
+      if (chosen?.product === 'Invest' && result.inventory.home_balance_reconciled) {
+        await readPortfolio(page,chosen,state.key,scope,view => inventory(view) === state.inventory,progress,undefined,options);
+        return {source:'invest',account:chosen.alias,points:chosen.points};
+      }
+      if (chosen && chosen.product !== 'Trade') throw new Blocked('unsupported_view');
       const {alias:account} = tradeAccount(result);
       await section();
       await readTrade(page,remaining(),true);
-      return {account,points:await readChart(page,'portfolio',options.period)};
+      return {source:'trade',account,points:await readChart(page,'portfolio',options.period)};
     }
     if (scope === 'details') result.tradeCount=tradeCount;
     if (!result.inventory.home_balance_reconciled) return result;

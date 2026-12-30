@@ -14,7 +14,7 @@
   <a href="#guides"><b>Guides</b></a>
 </p>
 
-**OpenSarwa lets you, your scripts and your AI agent use your Sarwa account.** Check balances, see holdings, get a price and place orders from the command line, an MCP server or Node.js.
+**OpenSarwa lets you, your scripts and your AI agent use your Sarwa account.** Check balances, follow your portfolio over time, look up prices and options, and place orders from the command line, an MCP server or Node.js.
 
 > **You** · How much do I have in Sarwa, and what can I invest today?
 >
@@ -37,7 +37,7 @@ You need macOS or Linux and [Node.js](https://nodejs.org/en/download) 22.12 or n
 **1. Install**
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
 ```
 
 **2. Try it with sample accounts.** No sign-in needed.
@@ -105,10 +105,15 @@ Your agent and its provider will see the data it reads. To share balances only, 
 | List holdings | `opensarwa positions list` |
 | See recent activity | `opensarwa activities list` |
 | See older activity | `opensarwa activities list --history` |
+| See your account value over time | `opensarwa portfolio history --period 1y` |
 | Get a price | `opensarwa trade quote AAPL` |
+| Get past prices | `opensarwa trade history AAPL --period 1y` |
+| Look up options | `opensarwa trade options AAPL` |
 | Practice trading | `opensarwa paper --help` |
 | Check your setup | `opensarwa doctor` |
 | Remove access | `opensarwa disconnect` |
+
+Prices work for stocks, ETFs and crypto. Name crypto by its USD pair, such as `BTCUSD`.
 
 You get tables in Terminal and JSON in scripts. Add `--help` to any command for its options, or `--schema` for its exact input and output.
 
@@ -137,14 +142,20 @@ For an agent, use the flag in place of `--read` in the setup command. For Claude
 > [!WARNING]
 > Supervised and direct orders use real money. Direct mode stays off until you run `opensarwa login --live`. Turn it off again with `opensarwa live disable`.
 
-You can place market orders by dollars or shares, check an order and cancel it. Limit orders use shares and last until the market closes. Give each order its own reference. Sending the same request with the same reference on this computer won't place it twice. If you ever see `order_uncertain`, check Orders in Sarwa before doing anything else.
+| Order type | Stocks and ETFs | Crypto |
+| --- | --- | --- |
+| Market, in dollars or by quantity | Yes | Yes |
+| Limit | Yes | Yes |
+| Stop, stop limit and trailing stop | Yes | No |
+
+You can also check an order and cancel it. Give each order its own reference. Sending the same request with the same reference on this computer won't place it twice. If you ever see `order_uncertain`, check Orders in Sarwa before doing anything else.
 
 **[Read the trading guide](guides/trading.md) before your first real order.**
 
 ## Node.js
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
 ```
 
 ```js

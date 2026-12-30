@@ -24,14 +24,15 @@ const guidance={
   live:'Real money. Orders and cancellations are sent without another confirmation, so act only on an explicit user instruction.'
 };
 const start=' Start with sarwa_get_portfolio, or sarwa_list_accounts for balances alone.';
-const trading=' Get a price with sarwa_get_quote. Use sarwa_preview_order before each order. Give each instruction its own client_order_id and reuse it for the same instruction. '+
+const markets=' For prices use sarwa_get_quote, sarwa_get_price_history and sarwa_get_options.';
+const trading=' Get a price with sarwa_get_quote. Name crypto by its USD pair, such as BTCUSD. Use sarwa_preview_order before each order. Give each instruction its own client_order_id and reuse it for the same instruction. '+
   'Check fills with sarwa_get_order. After order_uncertain, stop and ask the user to check Orders in Sarwa. Never resend. '+
   'Reads wait for each other. An order sent while another request is running returns busy and is not placed.';
 
 export async function serve(operations, {paper = false, demo = false, trade = false, includeSnapshot = !paper && !demo && !trade} = {}) {
   const mode = paper ? 'paper' : demo ? 'demo' : trade || 'read';
   const server = new McpServer({name:pkg.name, version:pkg.version},
-    {instructions:guidance[mode]+(operations.some(op => op.name === 'sarwa_get_portfolio') ? start : '')+(trade ? trading : '')+' '+results});
+    {instructions:guidance[mode]+(operations.some(op => op.name === 'sarwa_get_portfolio') ? start : '')+(trade ? trading : ['sarwa_get_quote','sarwa_get_price_history','sarwa_get_options'].every(name => operations.some(op => op.name === name)) ? markets : '')+' '+results});
   const reader = paper || demo || trade ? undefined : createReader();
   const annotations = {readOnlyHint:true, destructiveHint:false, openWorldHint:true};
   if (includeSnapshot && !paper) server.registerTool('sarwa_snapshot', {

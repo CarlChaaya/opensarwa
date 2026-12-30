@@ -211,7 +211,7 @@ export function tradeOperations(mode='trade') {
   const prefix=live ? 'live ' : 'trade ';
   const accountParam=live ? id.optional() : id;
   const quote=operation({
-    command:prefix+'quote',name:'sarwa_get_quote',partial:false,
+    command:prefix+'quote',ownSession:true,name:'sarwa_get_quote',partial:false,
     params:input({symbol:params.shape.symbol,account:id.optional()}),
     description:'Get the USD price Sarwa shows for one stock, ETF or crypto pair such as BTCUSD, with market status when displayed. It may be delayed and is not a bid, ask or guaranteed fill price. Never enters an order.',
     data:z.strictObject({source,symbol:order.shape.symbol,price:money,market_status:z.enum(['open','closed']).optional(),retrieved_at:z.iso.datetime()}),
@@ -222,7 +222,7 @@ export function tradeOperations(mode='trade') {
     }),live)
   });
   const history=operation({
-    command:prefix+'history',name:'sarwa_get_price_history',partial:false,
+    command:prefix+'history',ownSession:true,name:'sarwa_get_price_history',partial:false,
     params:input({symbol:params.shape.symbol,period:z.enum(pricePeriods).default('1m'),account:id.optional()}),
     description:'Get the USD prices on Sarwa\'s chart for one asset, oldest first. Points are intraday for 1d and 1w, daily for 1m and 3m, and weekly after that. Long periods can take a minute. Times appear as displayed, without a timezone. Not a feed for exact fills. Never enters an order.',
     data:z.strictObject({source,symbol:order.shape.symbol,period:z.enum(pricePeriods),retrieved_at:z.iso.datetime(),
@@ -237,7 +237,7 @@ export function tradeOperations(mode='trade') {
   });
   const optional=value=>value.nullable();
   const options=operation({
-    command:prefix+'options',name:'sarwa_get_options',partial:false,
+    command:prefix+'options',ownSession:true,name:'sarwa_get_options',partial:false,
     params:input({symbol:params.shape.symbol,expiry:z.iso.date().optional().describe('One of the listed expirations. Omit to list them.'),
       type:z.enum(['call','put']).default('call'),
       strike:z.string().regex(/^(?:0|[1-9]\d{0,6})(?:\.\d{1,3})?$/).optional().describe('Adds bid, ask and greeks for one contract. Needs expiry.'),
@@ -327,6 +327,9 @@ export function tradeOperations(mode='trade') {
     {...list,method:'listOrders'},{...get,method:'getOrder'},{...cancel,method:'cancelOrder',write:true},
     {...quote,method:'getQuote'},{...history,method:'getPriceHistory'},{...options,method:'getOptions'}];
 }
+
+// Prices, charts and options never place an order, so read-only clients get them too.
+export const marketReads=tradeOperations().filter(op=>['getQuote','getPriceHistory','getOptions'].includes(op.method));
 
 export function createTradingClient(mode='trade') {
   return Object.fromEntries(tradeOperations(mode).map(op=>[op.method,op.call]));

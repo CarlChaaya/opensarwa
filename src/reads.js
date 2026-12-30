@@ -256,14 +256,14 @@ export const portfolio = operation({
 
 export const portfolioHistory = operation({
   dashboard:true,command:'portfolio history',name:'sarwa_get_portfolio_history',partial:false,
-  description:'Get the Trade account value over time from Sarwa\'s chart: balance and earnings per displayed date. Long periods may skip days and can take a minute. Balance includes deposits, so use earnings to judge performance. Invest is not included.',
-  params:input({period:z.enum(portfolioPeriods).default('1m')}),
+  description:'Get the value of one Trade or Invest account over time from Sarwa\'s chart: balance and earnings per displayed date. Defaults to Trade. For Invest give its account ID. Long periods may skip days and can take a minute. Balance includes deposits, so use earnings to judge performance.',
+  params:input({period:z.enum(portfolioPeriods).default('1m'),account:id.optional()}),
   data:z.strictObject({
-    source:z.literal('trade'),account:id,retrieved_at:z.iso.datetime(),period:z.enum(portfolioPeriods),
+    source:z.enum(['trade','invest']),account:id,retrieved_at:z.iso.datetime(),period:z.enum(portfolioPeriods),
     points:z.array(z.strictObject({date:z.iso.date(),balance:money,earnings:money})).min(2).max(1000)
   }),
-  async execute({period},read = readAccounts) {
-    const {account,points} = await read('value_history',undefined,{period});
-    return {source:'trade',account,retrieved_at:new Date().toISOString(),period,points};
+  async execute({period,account:chosen},read = readAccounts) {
+    const {source,account,points} = await read('value_history',chosen,{period});
+    return {source,account,retrieved_at:new Date().toISOString(),period,points};
   }
 });

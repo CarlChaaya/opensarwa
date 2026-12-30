@@ -1,7 +1,7 @@
 import { tradeAccounts, accounts } from './accounts.js';
 import { cash, tradeDetails, details, positions, activities, portfolio, portfolioHistory } from './reads.js';
 import { createReader } from './reader.js';
-import { createTradingClient as orderMethods } from './execution.js';
+import { createTradingClient as orderMethods, marketReads } from './execution.js';
 
 function methods(reader,list=accounts,get=details) {
   return {
@@ -11,13 +11,15 @@ function methods(reader,list=accounts,get=details) {
     getAccount:args => get.call(args,reader),
     listPositions:args => positions.call(args,reader),
     listActivities:args => activities.call(args,reader),
-    getPortfolioHistory:args => portfolioHistory.call(args,reader)
+    getPortfolioHistory:args => portfolioHistory.call(args,reader),
+    ...Object.fromEntries(marketReads.map(op => [op.method,args => op.call(args,reader)]))
   };
 }
 
 // One-shot calls release the profile before returning. A client can reuse
 // one browser for a burst of reads and can always be closed explicitly.
-export const {listAccounts,getAccount,getCash,getPortfolio,listPositions,listActivities,getPortfolioHistory} = methods();
+export const {listAccounts,getAccount,getCash,getPortfolio,listPositions,listActivities,getPortfolioHistory,
+  getQuote,getPriceHistory,getOptions} = methods();
 
 export function createClient() {
   const reader = createReader();

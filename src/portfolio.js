@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Blocked } from './values.js';
 import { historyTime } from './activity.js';
+import { readChart } from './chart.js';
 import { investButton } from './dashboard.js';
 import { dateGroups, investActivity, investHistory, investPositions, joinGroups } from './invest.js';
 
@@ -273,8 +274,14 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     } else account.activity = rows;
   }
   const opened = await attempt('account', open);
-  if (opened) await attempt('account', stats);
+  if (opened && scope !== 'value_history') await attempt('account', stats);
   if (scope === 'details') return issues;
+  if (scope === 'value_history') {
+    if (issues.length) throw new Blocked('chart_unavailable');
+    account.points = await readChart(page,'invest',history.period);
+    same(detail);
+    return issues;
+  }
   if (scope !== 'activity' && opened) await attempt('positions', holdings);
   if (scope !== 'positions') await attempt('activity', async () => { await goBack(); await activity(); });
   return issues;

@@ -5,7 +5,7 @@ import { clientConfig, installBrowser } from './setup.js';
 import { cash, tradeDetails, details, positions, activities, portfolio, portfolioHistory } from './reads.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
-import { checkTrade, tradeOperations } from './execution.js';
+import { checkTrade, marketReads, tradeOperations } from './execution.js';
 import { table, verificationTable } from './table.js';
 import { run } from './errors.js';
 import { Blocked } from './values.js';
@@ -21,8 +21,11 @@ const help = `OpenSarwa · Sarwa access for people, scripts and agents
   opensarwa portfolio          Combine balances, cash and holdings
   opensarwa cash               See buying power and withdrawal limits
   opensarwa positions list     Check holdings and reconciliation
-  opensarwa activities list    Read recent activity
-  opensarwa trade quote XYZ    See the price Sarwa shows for a stock or ETF
+  opensarwa activities list    Read recent activity, or all of it with --history
+  opensarwa portfolio history  See your Trade account value over time
+  opensarwa trade quote AAPL   See the price of a stock, ETF or crypto pair such as BTCUSD
+  opensarwa trade history AAPL See past prices
+  opensarwa trade options AAPL See option expirations, strikes and prices
   opensarwa verify --saved     Check access without displaying balances
   opensarwa doctor --trade     Check Trade and Orders, or add a ticker to check an empty ticket
   opensarwa disconnect         Remove the local session
@@ -168,7 +171,8 @@ async function dispatch(args) {
 }
 
 function serverOptions(args) {
-  if (args.length === 1) return [operations];
+  const reads = [...operations,...marketReads];
+  if (args.length === 1) return [reads];
   if (args.length === 2 && args[1] === '--demo') return [[demoOperation],{demo:true}];
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
   if (args.length === 2 && ['--trade','--live'].includes(args[1])) {
@@ -177,7 +181,7 @@ function serverOptions(args) {
   }
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
-    const selected = operations.filter(op => names.has(op.name));
+    const selected = reads.filter(op => names.has(op.name));
     const includeSnapshot = names.has('sarwa_snapshot');
     if (selected.length + Number(includeSnapshot) === names.size) return [selected,{includeSnapshot}];
   }
