@@ -16,9 +16,9 @@ after(async()=>browser?.close());
 
 const row=(symbol,name,watch=symbol)=>`<div><button type="button" class="row"><div>${symbol}</div><div>${name}</div></button>`+
   `<button aria-label="Add ${watch} to a watchlist"><svg width="9" height="9"></svg></button></div>`;
-async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extended='',format=false,menu='',receipt='',late=false,help}={}) {
+async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extended='',format=false,menu='',receipt='',late=false,help,fee=true}={}) {
   await page.goto('https://www.sarwa.co/trade');
-  await page.evaluate(({rows,expires,extended,format,menu,receipt,late,help})=>{
+  await page.evaluate(({rows,expires,extended,format,menu,receipt,late,help,fee})=>{
     const main=document.querySelector('main');
     main.innerHTML='<input placeholder="Search for stocks and crypto" aria-label="Search for an asset">'+
       '<button aria-label="AAPL">AAPL 3 $50.00 $150.00 $1.00 (1%)</button>';
@@ -32,8 +32,11 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
       };
     };
     function open(symbol) {
+      // A crypto ticket has units, no fee line and one fixed expiry.
+      const coin=/^[A-Z]{2,}USD$/.test(symbol),unit=coin?'units':'shares',Unit=coin?'Units':'Shares';
+      if (coin) expires='90 days';
       let side='Buy',mode='Dollars',by='Price - $';
-      main.innerHTML='<h1>Name</h1><h3>'+symbol+'</h3><div>Your Holdings 3 Shares 3 Average Price $40.00</div>'+
+      main.innerHTML='<h1>Name</h1><h3>'+(coin?symbol.slice(0,-3):symbol)+'</h3><div>Your Holdings 3 Shares 3 Average Price $40.00</div>'+
         '<div role="radiogroup"><div role="radio" aria-checked="true">1D</div><div role="radio" aria-checked="false">1W</div></div><section></section>';
       const panel=main.querySelector('section'),$=css=>panel.querySelector(css);
       function draw() {
@@ -43,12 +46,12 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
           (trailing ? '<button id="by"><div>Trail by</div><div>'+by+'</div></button><input id="trail" aria-label="Trail price">' : '')+
           (/^Stop/.test(mode) ? '<input id="stop" aria-label="Stop price">' : '')+
           (priced ? '<input id="price" placeholder="Limit price" aria-label="Limit price">' : '')+
-          (limit ? '<button id="expiry"><div>Expires</div><div>'+expires+'</div></button>'+
-            (['Limit','Stop'].includes(mode) ? '<div>Extended hours</div><button aria-label="Learn more about Extended hours"></button><input type="checkbox" role="switch" '+extended+'>' : '') : '<div>Market Closed</div>')+
-          '<input id="size" placeholder="0"><div>'+symbol+' price</div><div>$50.00</div>'+
-          '<div>'+(mode==='Dollars'?'Estimated number of shares':trailing?'Initial stop price':'Estimated traded value')+'</div><div id="estimate">'+(mode==='Dollars'?'0':'-')+'</div>'+
-          '<div>Fee</div><button aria-label="Learn more about Fee"></button><div id="fee">$0.00</div>'+
-          (side==='Buy'?'<div>Buying power</div><h2>$500.00</h2>':'<div>Positions</div><div>3 shares</div>')+
+          (limit ? '<button id="expiry" '+(coin?'disabled':'')+'><div>Expires</div><div>'+expires+'</div></button>'+
+            (!coin && ['Limit','Stop'].includes(mode) ? '<div>Extended hours</div><button aria-label="Learn more about Extended hours"></button><input type="checkbox" role="switch" '+extended+'>' : '') : coin ? '' : '<div>Market Closed</div>')+
+          '<input id="size" placeholder="0"><div>'+(coin?symbol.slice(0,-3):symbol)+' price</div><div>$50.00</div>'+
+          '<div>'+(mode==='Dollars'?'Estimated number of '+unit:trailing?'Initial stop price':'Estimated traded value')+'</div><div id="estimate">'+(mode==='Dollars'?'0':'-')+'</div>'+
+          (coin && fee!=='shown' ? '<i id="fee" hidden></i>' : '<div>Fee</div><button aria-label="Learn more about Fee"></button><div id="fee">$0.00</div>')+
+          (side==='Buy'?'<div>Buying power</div><h2>$500.00</h2>':'<div>Positions</div><div>3 '+unit+'</div>')+
           '<button id="go" disabled aria-disabled="true">'+side+' '+symbol+'</button>';
         const [buy,sell]=panel.querySelectorAll('button');
         buy.onclick=()=>{side='Buy';mode='Dollars';draw();};
@@ -61,18 +64,18 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
         choose('#by',['Price - $','Percentage - %'],text=>{by=text;});
         $('#mode').onclick=()=>late ? setTimeout(menuOpen,400) : menuOpen();
         function menuOpen() {
-          const s=side.toLowerCase(), opts=[[side+' In Shares',side+' '+symbol+' in shares at the best available price.'],
+          const s=side.toLowerCase(), opts=[[side+' In '+Unit,side+' '+symbol+' in '+unit+' at the best available price.'],
             [side+' In Dollars',side+' '+symbol+' in $ at the best available price starting at $1'],
             ['Limit '+side+' Order',side+' '+symbol+' at a '+(side==='Buy'?'maximum price or lower.':'minimum price or higher.')],
             ['Stop '+side+' Order','If '+symbol+(side==='Buy'?' rises':' falls')+' to a fixed stop price, trigger a market '+s+'.'],
             ['Stop Limit '+side+' Order','If '+symbol+(side==='Buy'?' rises':' falls')+' to a fixed stop price, trigger a limit '+s+'.'],
-            ['Trailing Stop '+side+' Order',side+'s at market price if it '+(side==='Buy'?'rises':'drops')+' by your trail amount.']];
+            ['Trailing Stop '+side+' Order',side+'s at market price if it '+(side==='Buy'?'rises':'drops')+' by your trail amount.']].slice(0,coin?3:6);
           panel.insertAdjacentHTML('beforeend','<div role="radiogroup">'+opts.map(([a,b],i)=>
             '<div role="radio" aria-checked="'+(i===1)+'"><div>'+a+'</div><div>'+b+'</div>'+
               (/^(Limit|Stop|Trailing)/.test(a)?'<button aria-label="'+(help ?? 'Learn more about ')+a.toLowerCase()+'"></button>':'')+'</div>').join('')+menu+'</div>');
           for (const option of panel.querySelectorAll('[role=radio]')) option.onclick=()=>{
             const text=option.firstElementChild.textContent;
-            mode=/Shares/.test(text)?'Shares':/Dollars/.test(text)?'Dollars':text.replace(/ (Buy|Sell) Order$/,'');
+            mode=/Shares|Units/.test(text)?Unit:/Dollars/.test(text)?'Dollars':text.replace(/ (Buy|Sell) Order$/,'');
             draw();
           };
         }
@@ -95,7 +98,7 @@ async function site({rows=row('AAPL','Apple Inc.'),expires='Market close',extend
       }
       draw();
     }
-  },{rows,expires,extended,format,menu,receipt,late,help});
+  },{rows,expires,extended,format,menu,receipt,late,help,fee});
 }
 // Shorten the wait for controls that must never appear.
 const quick={evaluate:(...args)=>page.evaluate(...args),url:()=>page.url(),
@@ -116,9 +119,60 @@ test('ordinary company shares are found by exact ticker in Sarwa search',async()
   }
 });
 
-test('a crypto pair is never treated as a stock',async()=>{
-  await site({rows:row('BTCUSD','Bitcoin')});
-  await assert.rejects(reviewTicket(quick,{symbol:'BTCUSD',side:'buy',type:'market',quote:true},true),{message:'trade_asset_unverified'});
+test('crypto is quoted and previewed in dollars or units without inventing a fee',async()=>{
+  const coin={account:'0123456789abcdef',symbol:'BTCUSD',side:'buy',type:'market'};
+  const rows=row('BTCUSDT','Tether pair')+row('BTCUSD','Bitcoin');
+  const check=async order=>{ await site({rows}); return (await reviewTicket(page,order,true)).review; };
+  await site({rows});
+  assert.equal((await reviewTicket(page,{...coin,quote:true},true)).price.amount,'50.00');
+  const dollars=await check({...coin,notional:'20'});
+  assert.equal(dollars.estimated_shares,'0.4');
+  assert.equal(dollars.fee,undefined);
+  const units=await check({...coin,qty:'0.5'});
+  assert.equal(units.estimated_value.amount,'25.00');
+  assert.equal((await check({...coin,qty:'11'})).checks,'insufficient_buying_power');
+  const limited={...coin,type:'limit',qty:'2',limit_price:'40.00'};
+  assert.equal((await check(limited)).estimated_value.amount,'80.00');
+  const sale=await check({...coin,side:'sell',qty:'1.5'});
+  assert.equal(sale.position_qty,'3');
+  assert.equal((await check({...coin,side:'sell',qty:'4'})).checks,'insufficient_shares');
+  // A fee that does appear is used.
+  await site({rows,fee:'shown'});
+  assert.equal((await reviewTicket(page,{...coin,qty:'1'},true)).review.fee.amount,'1.00');
+  assert.equal(await placed(),0);
+  const op=tradeOperations()[0];
+  const data={...units,source:'sarwa_trade',order:{...coin,qty:'0.5'},estimated_total:units.estimated_value,submitted:false};
+  assert.ok(op.output.safeParse({schema_version:1,status:'ok',data,error:null}).success);
+  assert.match(table(data),/Fee  Not shown by Sarwa\nEstimated total  /);
+  assert.match(table({...data,estimated_shares:'0.5'}),/Estimated units  0\.5/);
+  // A stock without a fee line stays refused.
+  assert.ok(op.params.safeParse(limited).success);
+  for (const other of [{type:'stop',stop_price:'60'},{type:'limit',limit_price:'60',time_in_force:'day'}]) {
+    assert.ok(!op.params.safeParse({...coin,qty:'1',...other}).success);
+  }
+});
+
+test('order details keep units for crypto and shares for stocks',async()=>{
+  const field=(a,b)=>`<div><span>${a}</span><span>${b}</span></div>`;
+  for (const [symbol,name,ok] of [['BTCUSD','Units',true],['AAPL','Shares',true],['AAPL','Units',false],['BTCUSD','Shares',false]]) {
+    await page.goto('https://www.sarwa.co/trade');
+    await page.evaluate(html=>{
+      document.querySelector('main').innerHTML='<h1>Orders</h1><nav><button>Orders</button></nav><button id="one">Order details: abc-1</button>';
+      document.querySelector('#one').onclick=()=>{document.querySelector('main').innerHTML=html;};
+    },'<h1>Order details</h1>'+field('Symbol',symbol)+field('Order type','Market buy')+field(name,'0.5')+field('Order ID','abc-1')+field('Status','Pending'));
+    const read=reviewTicket(quick,{id:'abc-1'});
+    if (ok) assert.equal((await read).review.qty,'0.5'); else await assert.rejects(read,{message:'order_unverified'});
+  }
+});
+
+test('a crypto order is submitted once and keeps its units on the receipt',async()=>{
+  const field=(a,b)=>`<div><span>${a}</span><span>${b}</span></div>`;
+  const receipt='<h2>Order Submitted</h2>'+field('Symbol','BTCUSD')+field('Order type','Market buy')+field('Units','0.5')+
+    field('Order ID','coin-1')+field('Order status','Pending');
+  await site({rows:row('BTCUSD','Bitcoin'),receipt});
+  const ticket=await reviewTicket(page,{account:'0123456789abcdef',symbol:'BTCUSD',side:'buy',type:'market',qty:'0.5'});
+  assert.deepEqual(await ticket.submit(),{order_id:'coin-1',status:'pending'});
+  assert.equal(await placed(),1);
 });
 
 test('limit previews on both sides use the limit, the fee and the funds shown on the ticket',async()=>{

@@ -1,10 +1,14 @@
 import { z } from 'zod';
 import { input, money, operation } from './contracts.js';
 
+// Crypto is named by its USD pair, such as BTCUSD.
+export const isCrypto = symbol => /^[A-Z]{2,7}USD$/.test(symbol);
+export const unit = symbol => isCrypto(symbol) ? 'units' : 'shares';
 const quantity = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/).regex(/[1-9]/);
 const dollars = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).regex(/[1-9]/);
 export const order = input({
-  symbol:z.string().regex(/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/),
+  symbol:z.string().regex(/^(?:[A-Z]{1,6}(?:[.-][A-Z]{1,2})?|[A-Z]{2,7}USD)$/)
+    .describe('Ticker such as AAPL, or a crypto pair such as BTCUSD.'),
   side:z.enum(['buy','sell']), type:z.enum(['market','limit','stop','stop_limit','trailing_stop']),
   qty:quantity.optional(), notional:dollars.optional(), limit_price:dollars.optional(),
   stop_price:dollars.optional().describe('USD price that triggers a stop or stop_limit order.'),
@@ -17,7 +21,9 @@ export const order = input({
   (o.stop_price !== undefined) === ['stop','stop_limit'].includes(o.type) &&
   [o.trail_price,o.trail_percent].filter(v => v !== undefined).length === (o.type === 'trailing_stop' ? 1 : 0) &&
   (o.type !== 'market' || o.time_in_force === undefined),
-  'A limit needs limit_price, a stop needs stop_price, a stop_limit needs both, and a trailing_stop needs trail_price or trail_percent.');
+  'A limit needs limit_price, a stop needs stop_price, a stop_limit needs both, and a trailing_stop needs trail_price or trail_percent.').refine(o =>
+  !isCrypto(o.symbol) || (['market','limit'].includes(o.type) && o.time_in_force !== 'day'),
+  'Crypto supports market and limit orders. A crypto limit always lasts up to 90 days.');
 
 // Show the exact share quantity × limit price before fees. No price feed,
 // browser, account, journal or provider is involved in preparing a draft.
@@ -34,7 +40,7 @@ function gross(qty,price) {
 const review = 'Enter and confirm the order yourself in Sarwa Trade. Check the symbol, side, quantity or USD amount, price, fees and account. No order was sent.';
 export const prepare = operation({
   command:'orders prepare', name:'sarwa_prepare_order', params:order, partial:false,
-  description:'Prepare an unsent stock or ETF order draft locally. Enter shares as qty or USD as notional for a market order. Other types require qty and their price fields. No validation of tradability, funds, fees or execution. Never describe a draft as submitted.',
+  description:'Prepare an unsent stock, ETF or crypto order draft locally. Enter shares as qty or USD as notional for a market order. Other types require qty and their price fields. No validation of tradability, funds, fees or execution. Never describe a draft as submitted.',
   data:z.strictObject({status:z.literal('draft'),submitted:z.literal(false),currency:z.literal('USD'),
     order,gross_at_limit:money.nullable(),review:z.literal(review)}),
   execute:order => ({

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { decimal, id, input, money, operation } from './contracts.js';
-import { order } from './orders.js';
+import { isCrypto, order, unit } from './orders.js';
 import { macApproval, positionCheck, withTradeSession } from './session.js';
 import { readTrade } from './trade.js';
 import { pricePeriods, readChart } from './chart.js';
@@ -16,7 +16,8 @@ import { Blocked } from './values.js';
 // A broker fill can be more precise than the independent draft and paper book.
 const shares=z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,9})?$/);
 const params=order.safeExtend({account:id,qty:shares.regex(/[1-9]/).optional(),
-  symbol:z.string().regex(/^[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?$/).toUpperCase()})
+  symbol:z.string().regex(/^(?:[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?|[A-Za-z]{2,7}[Uu][Ss][Dd])$/).toUpperCase()
+    .describe('Ticker such as AAPL, or a crypto pair such as BTCUSD.')})
   .refine(o=>o.side!=='sell' || !!o.qty,'Sell by share quantity.');
 const clientId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
 const receipt=z.strictObject({
@@ -71,12 +72,12 @@ function estimatedTotal(side,review) {
     const [whole,part='']=s.split('.');
     return BigInt(whole+part.padEnd(8,'0'));
   };
-  const total=units(review.estimated_value.amount)+(side==='buy' ? 1n : -1n)*units(review.fee.amount);
+  const total=units(review.estimated_value.amount)+(side==='buy' ? 1n : -1n)*units(review.fee?.amount ?? '0');
   const raw=total.toString().padStart(9,'0');
   return {amount:raw.slice(0,-8)+'.'+raw.slice(-8).replace(/0+$/,'').padEnd(2,'0'),currency:'USD'};
 }
 
-const priceTerms=o=>o.type==='limit' ? 'Limit '+o.limit_price+' USD per share' : [
+const priceTerms=o=>o.type==='limit' ? 'Limit '+o.limit_price+' USD per '+unit(o.symbol).slice(0,-1) : [
   o.type.replace('_',' ').replace(/^./,c=>c.toUpperCase()),
   o.stop_price && 'triggers at '+o.stop_price+' USD',o.limit_price && 'limit '+o.limit_price+' USD per share',
   o.trail_price && 'trails by '+o.trail_price+' USD',o.trail_percent && 'trails by '+o.trail_percent+'%'
@@ -85,21 +86,21 @@ const priceTerms=o=>o.type==='limit' ? 'Limit '+o.limit_price+' USD per share' :
 function summary(o,r) {
   if (o.id) return [
     'CANCEL REAL ORDER · Sarwa Trade · Account '+o.account,
-    'Order '+o.id+' · '+r.side.toUpperCase()+' '+r.symbol+' · '+(r.qty ? r.qty+' shares' : r.notional+' USD'),
-    (r.type==='market' ? 'Market' : priceTerms(r))+' · '+r.status+' · Filled shares '+(r.filled_qty ?? 'unknown'),
+    'Order '+o.id+' · '+r.side.toUpperCase()+' '+r.symbol+' · '+(r.qty ? r.qty+' '+unit(r.symbol) : r.notional+' USD'),
+    (r.type==='market' ? 'Market' : priceTerms(r))+' · '+r.status+' · Filled '+unit(r.symbol)+' '+(r.filled_qty ?? 'unknown'),
     'An order may still fill before Sarwa confirms the cancellation.'
   ];
-  const size=o.qty ? o.qty+' shares' : o.notional+' USD';
+  const each=unit(o.symbol),size=o.qty ? o.qty+' '+each : o.notional+' USD';
   const quoted=[];
   if (r.market_status) quoted.push('Market '+r.market_status+(r.market_status==='closed'?' · Execution may be delayed.':''));
-  if (r.position_qty) quoted.push('Position '+r.position_qty+' shares'+
-    (r.available_shares ? ' · Shares available '+r.available_shares : ' · Available shares unverified.'));
+  if (r.position_qty) quoted.push('Position '+r.position_qty+' '+each+
+    (r.available_shares ? ' · Available '+r.available_shares : ' · Available '+each+' unverified.'));
   if (r.price) {
     const buying=o.side==='buy';
-    quoted.push(o.type!=='market' ? 'Current price '+r.price.amount+' USD per share · '+
-      (o.time_in_force==='gtc' ? 'Lasts until cancelled, up to 90 days' : 'Expires at market close') :
-      'Estimated '+(r.estimated_shares ?? o.qty)+' shares at '+r.price.amount+' USD per share',
-      (buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
+    quoted.push(o.type!=='market' ? 'Current price '+r.price.amount+' USD per '+each.slice(0,-1)+' · '+
+      (o.time_in_force==='gtc' || isCrypto(o.symbol) ? 'Lasts until cancelled, up to 90 days' : 'Expires at market close') :
+      'Estimated '+(r.estimated_shares ?? o.qty)+' '+each+' at '+r.price.amount+' USD per '+each.slice(0,-1),
+      (!r.fee ? 'Estimated total ' : buying ? 'Estimated total including fee ' : 'Estimated proceeds after fee ')+
         estimatedTotal(o.side,r).amount+' USD',
       'The '+(buying ? 'Buy' : 'Sell')+' button may place this order immediately.');
   }
@@ -108,7 +109,7 @@ function summary(o,r) {
     o.side.toUpperCase()+' '+o.symbol+' · '+size+' · '+(o.type==='market' ? 'Market price can change' : priceTerms(o)),
     ...(r.initial_stop_price ? ['First trigger price '+r.initial_stop_price.amount+' USD'] : []),
     ...(['stop','trailing_stop'].includes(o.type) ? ['Once triggered this is a market order. The fill price can be worse than the trigger.'] : []),
-    'Estimated value '+r.estimated_value.amount+' USD · Fee '+r.fee.amount+' USD',
+    'Estimated value '+r.estimated_value.amount+' USD · Fee '+(r.fee ? r.fee.amount+' USD' : 'not shown by Sarwa'),
     ...quoted,
     'Client order ID '+o.client_order_id,
     'Confirm only if this is your intended order and your agreement allows automated order entry.'
@@ -211,7 +212,7 @@ export function tradeOperations(mode='trade') {
   const quote=operation({
     command:prefix+'quote',name:'sarwa_get_quote',partial:false,
     params:input({symbol:params.shape.symbol,account:id.optional()}),
-    description:'Get the USD price Sarwa shows for one stock or ETF, with market status when displayed. It may be delayed and is not a bid, ask or guaranteed fill price. Never enters an order.',
+    description:'Get the USD price Sarwa shows for one stock, ETF or crypto pair such as BTCUSD, with market status when displayed. It may be delayed and is not a bid, ask or guaranteed fill price. Never enters an order.',
     data:z.strictObject({source,symbol:order.shape.symbol,price:money,market_status:z.enum(['open','closed']).optional(),retrieved_at:z.iso.datetime()}),
     execute:({symbol,account})=>withTradeSession(account,open=>open(async (page,validate)=>{
       const shown=await reviewTicket(page,{symbol,side:'buy',type:'market',quote:true},true);
@@ -236,8 +237,10 @@ export function tradeOperations(mode='trade') {
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
     params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
-    description:'Preview one stock or ETF by symbol and side. Use notional for a USD market buy, or qty for shares. Types: market, limit, stop, stop_limit and trailing_stop. The single Trade account is selected automatically. Never submits.',
-    data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,fee:money,estimated_shares:decimal.optional(),
+    description:'Preview one stock, ETF or crypto order by symbol and side. Name crypto by its USD pair, such as BTCUSD. Use notional for a USD market buy, or qty for shares or units. Crypto takes market and limit only. Shares also take stop, stop_limit and trailing_stop. The single Trade account is selected automatically. Never submits.',
+    data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,
+      fee:money.optional().describe('Absent when Sarwa shows no fee, as for crypto. The price can include one.'),
+      estimated_shares:decimal.optional().describe('Shares, or units for crypto.'),
       checks:z.enum(['passed','insufficient_buying_power','insufficient_shares','stop_already_reached']),
       initial_stop_price:money.optional().describe('First trigger price of a trailing stop.'),
       market_status:z.enum(['open','closed']).optional(),

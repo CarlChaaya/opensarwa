@@ -55,12 +55,16 @@ function inspect({step,order,original,diagnose=false}) {
   const {symbol,side,qty,notional,limit_price} = order;
   const verb = side === 'buy' ? 'Buy' : 'Sell';
   const limit = order.type === 'limit';
+  // Crypto is a pair such as BTCUSD. Its ticket has units in place of shares,
+  // names only the coin in its heading and price, shows no fee and always lasts 90 days.
+  const crypto = /^[A-Z]{2,}USD$/.test(symbol);
+  const unit = crypto ? 'units' : 'shares', assetName = crypto ? symbol.slice(0,-3) : symbol, priceName = assetName+' price';
   // Order types that add their own price fields and an expiry to the ticket.
   const conditional = {limit:'Limit',stop:'Stop',stop_limit:'Stop Limit',trailing_stop:'Trailing Stop'}[order.type];
   const typeName = conditional ?? 'Market';
   const priceTerms = [['stop price',order.stop_price],['limit price',limit_price],
     ['trail price',order.trail_price ?? order.trail_percent]].filter(([,value])=>value!==undefined);
-  const mode = limit ? 'Limit Order' : notional ? 'in Dollars' : 'in Shares';
+  const mode = limit ? 'Limit Order' : notional ? 'in Dollars' : crypto ? 'in Units' : 'in Shares';
   const ticket = verb+' '+symbol;
   const ticketHeading = headings.some(v=>[ticket,ticket+' '+mode].includes(v));
   const review = headings.some(v=>/^review (?:your )?order$/i.test(v));
@@ -117,7 +121,7 @@ function inspect({step,order,original,diagnose=false}) {
       if (empty.length) {
         const rows=find(document,'button,[role=button],[role=row],a,span,p,div').some(el=>
           (el.childElementCount===0 || el.matches('button,[role=button],[role=row],a')) &&
-          (reference.test(text(el)) || reference.test(el.ariaLabel) || /^(?:Buy|Sell) [A-Z]{1,6}(?:[.-][A-Z]{1,2})?\b/.test(text(el))));
+          (reference.test(text(el)) || reference.test(el.ariaLabel) || /^(?:Buy|Sell) [A-Z]{1,10}(?:[.-][A-Z]{1,2})?\b/.test(text(el))));
         if (rows || empty.length!==1 || step==='select') return invalid;
       }
       const references=new Map();
@@ -152,13 +156,13 @@ function inspect({step,order,original,diagnose=false}) {
         if (/\b(stock|equity|etf)\b/i.test(name)) return true;
         // Search shows a company as its ticker and name, without the word
         // stock. Require the exact ticker twice, in the row's label and in
-        // the one watchlist control beside it. A crypto pair is a ticker followed by USD.
+        // the one watchlist control beside it. Crypto pairs use the same rows.
         const first=[...el.querySelectorAll('*')].find(part=>visible(part) && !part.childElementCount && text(part));
         let group=el.parentElement, watch=[];
         for (let depth=0; depth<3 && group && !group.matches('[role=dialog]') && !watch.length; depth++,group=group.parentElement) {
           watch=find(group,'button,[role=button]').filter(part=>part!==el).map(part=>part.ariaLabel?.trim());
         }
-        return !!el.closest('[role=dialog]') && first && text(first)===symbol && name!==symbol && !/^[A-Z]{2,}USD$/.test(symbol) &&
+        return !!el.closest('[role=dialog]') && first && text(first)===symbol && name!==symbol &&
           watch.length===1 && [`Add ${symbol} to a watchlist`,`Remove ${symbol} from a watchlist`].includes(watch[0]);
       });
       const row=match(rows);
@@ -186,8 +190,8 @@ function inspect({step,order,original,diagnose=false}) {
             limit:verb+' '+symbol+(side==='buy' ? ' at a maximum price or lower.' : ' at a minimum price or higher.'),
             stop:trigger+'market '+side+'.',stop_limit:trigger+'limit '+side+'.',
             trailing_stop:verb+'s at market price if it '+(side==='buy' ? 'rises' : 'drops')+' by your trail amount.'
-          }[order.type] ?? verb+' '+symbol+' in shares at the best available price.';
-          const expected=conditional ? expectedMode : verb+' In Shares';
+          }[order.type] ?? verb+' '+symbol+' in '+unit+' at the best available price.';
+          const expected=conditional ? expectedMode : verb+(crypto ? ' In Units' : ' In Shares');
           const radio=match(radios.filter(el=>text(el).startsWith(expected)));
           const active=match(radios.filter(el=>text(el).startsWith(verb+' In Dollars')));
           // The price chart has radio buttons too. Without either option the
@@ -215,7 +219,7 @@ function inspect({step,order,original,diagnose=false}) {
         if (order.compatibility) return options.length ? {layout:{share_option:options.length===1}} : false;
         return options.length ? chooseSide(match(options)) : false;
       }
-      if (!headings.includes(symbol)) return false;
+      if (!headings.includes(assetName)) return false;
       // An icon-only control can have an exact accessible name. Conflicting
       // labels or a name sourced from another element are ambiguous.
       function controlName(el) {
@@ -223,7 +227,7 @@ function inspect({step,order,original,diagnose=false}) {
         if (el.hasAttribute('aria-labelledby') || (label && aria && label!==aria)) return '';
         return label || aria || '';
       }
-      const modePattern=/^(?:(?:Buy|Sell) In (?:Dollars|Shares)|(?:Limit|Stop|Stop Limit|Trailing Stop) (?:Buy|Sell) Order)$/i;
+      const modePattern=/^(?:(?:Buy|Sell) In (?:Dollars|Shares|Units)|(?:Limit|Stop|Stop Limit|Trailing Stop) (?:Buy|Sell) Order)$/i;
       const modeButton=match(buttons.filter(el=>modePattern.test(text(el)) || modePattern.test(el.ariaLabel?.trim())));
       if (!modeButton) return false;
       if (modeButton.error || !controlName(modeButton) || modeButton.closest('a,form')) return invalid;
@@ -233,7 +237,7 @@ function inspect({step,order,original,diagnose=false}) {
         if (el.placeholder==='0') return true;
         const wrapper=el.closest('button,[role=button]');
         return qty && current===expectedMode.toLowerCase() && wrapper &&
-          /^(?:0(?:\.0+)?\s*)?shares$/i.test(text(wrapper)) && !el.form && !el.closest('form,a');
+          /^(?:0(?:\.0+)?\s*)?(?:shares|units)$/i.test(text(wrapper)) && !el.form && !el.closest('form,a');
       });
       if (fields.length!==1) return fields.length ? invalid : false;
       // These tickets add price fields, an expiry and sometimes an extended
@@ -243,7 +247,7 @@ function inspect({step,order,original,diagnose=false}) {
         el.ariaLabel?.trim().toLowerCase()===name && !el.form && !el.closest('form,a')));
       const prices=priceTerms.map(([name,value])=>({name,value,el:priceField(name)}));
       const setting=(name,within=root)=>find(within,'button,[role=button]').filter(el=>new RegExp('^'+name+'\\b','i').test(text(el)));
-      const expiryLabel=order.time_in_force==='gtc' ? /^Expires 90 days$/i : /^Expires Market close$/i;
+      const expiryLabel=crypto || order.time_in_force==='gtc' ? /^Expires 90 days$/i : /^Expires Market close$/i;
       const trailLabel=order.trail_percent ? /^Trail by Percentage - %$/i : /^Trail by Price - \$$/i;
       const plain=el=>/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(el.value) ? el.value.replaceAll(',','') : el.value;
       function onlyTicketInputs(panel) {
@@ -303,7 +307,7 @@ function inspect({step,order,original,diagnose=false}) {
         if (!panel) return submit?.error ? invalid : false;
         const shown=readPanel(panel);
         if (!shown) return invalid;
-        const price=shown.amount(symbol+' price');
+        const price=shown.amount(priceName);
         if (!price || !/[1-9]/.test(price.amount)) return false;
         return {quote:{price,...(shown.market_status && {market_status:shown.market_status})}};
       }
@@ -329,9 +333,10 @@ function inspect({step,order,original,diagnose=false}) {
           control_order:controls[0]===pair[0] && controls[1]===pair[1] && controls[2]===modeButton,
           paired:Math.abs(buy.top-sell.top)<=2 && Math.abs(buy.height-sell.height)<=2 &&
             sell.left>=buy.right-1 && sell.left-buy.right<=24 && Math.abs(buy.width-sell.width)<=4,
-          price_label:content.includes(symbol+' price'),
-          zero_quote:/Estimated number of shares\s*0(?:\.0+)?\s*Fee\s*\$\s*0(?:\.00)?(?=\s|$)/i.test(content),
-          account_label:(currentVerb==='Buy' ? /Buying Power\s*\$\s*[\d,.]+/i : /Positions\s*[\d,.]+\s*shares?\b/i).test(content)
+          price_label:content.includes(priceName),
+          zero_quote:crypto ? /Estimated number of units\s*0(?:\.0+)?(?=\s|$)/i.test(content) :
+            /Estimated number of shares\s*0(?:\.0+)?\s*Fee\s*\$\s*0(?:\.00)?(?=\s|$)/i.test(content),
+          account_label:(currentVerb==='Buy' ? /Buying Power\s*\$\s*[\d,.]+/i : /Positions\s*[\d,.]+\s*(?:share|unit)s?\b/i).test(content)
         };
       }
       const emptySwitch=(...args)=>Object.values(emptyChecks(...args)).every(Boolean);
@@ -381,7 +386,7 @@ function inspect({step,order,original,diagnose=false}) {
           if (group || !emptySwitch(panel,submit,pair,opposite)) return invalid;
           // The segmented switch renders before this asset's position.
           // Wait on the asset summary, never click repeatedly to test it.
-          if (side==='sell' && !/\bYour Holdings\b.{0,100}\bShares\b.{0,48}\bAverage Price\b/i.test(text(root))) {
+          if (side==='sell' && !/\bYour Holdings\b.{0,100}\b(?:Shares|Units)\b.{0,48}\bAverage Price\b/i.test(text(root))) {
             return diagnose ? {missing:'sell'} : false;
           }
           return chooseSide(selector);
@@ -427,7 +432,7 @@ function inspect({step,order,original,diagnose=false}) {
       const shown=readPanel(panel);
       if (!shown) return invalid;
       const {tokens,labels,amount,market_status}=shown;
-      const quoted=amount(symbol+' price'),shares=qty ?? amount('Estimated number of shares',false);
+      const quoted=amount(priceName),shares=qty ?? amount('Estimated number of '+unit,false);
       const estimates=labels.match(/\bestimated (?:traded )?value\b/g) ?? [];
       if (estimates.length>1) return invalid;
       const displayed=estimates.length ? amount(estimates[0]) : null;
@@ -439,24 +444,26 @@ function inspect({step,order,original,diagnose=false}) {
       const money=n=>({amount:n/100n+'.'+String(n%100n).padStart(2,'0'),currency:'USD'});
       const estimated_value=notional ? {amount:notional,currency:'USD'} : trailing ?
         money(cents(units(initial_stop_price.amount)*shareUnits(qty)/shareScale)) : displayed;
-      const fee=amount('Fee'),buying_power=amount('Buying Power'),available_shares=amount('Shares available',false);
+      const fee=amount('Fee'),buying_power=amount('Buying Power'),available_shares=amount(unit+' available',false);
+      const no_fee=crypto && !labels.includes(' fee ') && !labels.includes(' fees ');
       // A position is only an upper bound. Other orders may reserve shares.
       // The active Sell <ticker> button and exact share mode were checked above.
       let position_qty;
       if (side==='sell' && labels.includes(' positions ')) {
         const rows=tokens.filter(t=>/^Positions(?:\s|:|$)/i.test(t));
-        const position=/ positions (\d{1,12}(?:\.\d{1,9})?) shares? /.exec(labels);
+        const position=(crypto ? / positions (\d{1,12}(?:\.\d{1,9})?) units? / : / positions (\d{1,12}(?:\.\d{1,9})?) shares? /).exec(labels);
         if (rows.length!==1 || !position || labels.indexOf(' positions ')!==labels.lastIndexOf(' positions ')) return invalid;
         position_qty=position[1];
-        if (labels.includes(' shares available ') && (!available_shares ||
+        if (labels.includes(' '+unit+' available ') && (!available_shares ||
             shareUnits(available_shares)>shareUnits(position_qty))) return invalid;
       }
       if (!quoted || !/[1-9]/.test(quoted.amount)) return missing('price');
       if (!shares || !/[1-9]/.test(shares) || !estimated_value || !/[1-9]/.test(estimated_value.amount)) return missing('shares');
-      if (!fee) return missing('fee');
+      if (!fee && !no_fee) return missing('fee');
       if (side==='buy' && !buying_power) return missing('buying_power');
       if (side==='sell' && !available_shares && !position_qty) return missing('shares');
-      const quote={price:quoted,fee,estimated_value,...(trailing && {initial_stop_price}),...(notional && {estimated_shares:shares}),
+      const charged=fee?.amount ?? '0';
+      const quote={price:quoted,...(fee && {fee}),estimated_value,...(trailing && {initial_stop_price}),...(notional && {estimated_shares:shares}),
         ...(market_status && {market_status}),...(position_qty && {position_qty}),
         ...(side==='buy' ? {buying_power} : available_shares && {available_shares})};
       // A quote is only executable when buying power covers the fee too.
@@ -466,7 +473,7 @@ function inspect({step,order,original,diagnose=false}) {
       // current price. A stop limit buy can cost up to its limit.
       const priceUnits=units((trailing ? initial_stop_price.amount : order.stop_price ?? limit_price) ?? quoted.amount);
       const most=order.type==='stop_limit' ? units(limit_price)*shareUnits(shares)/shareScale : gross;
-      const cost=(most>gross ? most : gross)+units(fee.amount);
+      const cost=(most>gross ? most : gross)+units(charged);
       const gap=priceUnits*shareUnits(shares)-gross*shareScale;
       const places=Math.max(5,shares.split('.')[1]?.length ?? 0);
       // A share quote can show sub-cent proceeds. Preserve the full amount
@@ -474,7 +481,7 @@ function inspect({step,order,original,diagnose=false}) {
       const precision=Math.max(2,estimated_value.amount.split('.')[1]?.length ?? 0);
       const tolerance=(qty ? 0n : priceUnits*10n**BigInt(9-places))+10n**BigInt(8-precision)*shareScale;
       if ((gap<0n ? -gap : gap)>tolerance ||
-          !/^\d+(?:\.\d{1,2})?$/.test(fee.amount)) return invalid;
+          !/^\d+(?:\.\d{1,2})?$/.test(charged)) return invalid;
       let checks='passed';
       const now=units(quoted.amount);
       if (trailing) {
@@ -486,7 +493,7 @@ function inspect({step,order,original,diagnose=false}) {
       if (order.stop_price && (side==='buy' ? units(order.stop_price)<=now : units(order.stop_price)>=now)) checks='stop_already_reached';
       if (side==='buy' && cost>units(buying_power.amount)) checks='insufficient_buying_power';
       if (side==='sell') {
-        if (units(fee.amount)>=gross) return invalid;
+        if (units(charged)>=gross) return invalid;
         if (shareUnits(qty)>shareUnits(available_shares ?? position_qty)) checks='insufficient_shares';
       }
       if (step==='estimate') return {review:{...quote,checks}};
@@ -522,8 +529,10 @@ function inspect({step,order,original,diagnose=false}) {
     if (hits.length!==1 || !visible(hits[0].nextElementSibling)) throw Error();
     return text(hits[0].nextElementSibling);
   }
+  // Order details are opened by ID, so the page names the asset.
+  let coin = crypto;
   const number = (str,usd=false) => {
-    const match=usd ? /^(?:\$\s*([\d,.]+)(?: USD)?|([\d,.]+) USD)$/.exec(str) : /^([\d,.]+)(?: shares?)?$/i.exec(str);
+    const match=usd ? /^(?:\$\s*([\d,.]+)(?: USD)?|([\d,.]+) USD)$/.exec(str) : (coin ? /^([\d,.]+)(?: units?)?$/i : /^([\d,.]+)(?: shares?)?$/i).exec(str);
     const n=match && (match[1] || match[2]);
     if (!n || !/^(?:\d{1,3}(?:,\d{3})+|\d{1,15})(?:\.\d{1,9})?$/.test(n) ||
         (usd && /\.\d{9}$/.test(n)) || n.length>24) throw Error();
@@ -552,14 +561,15 @@ function inspect({step,order,original,diagnose=false}) {
     if ((account!==null && !/^Sarwa Trade$/i.test(account)) ||
         (currency!==null && currency!=='USD') || (duration!==null && !/^day$/i.test(duration)) ||
         find(root,'[aria-label*="switch account" i],[aria-label*="select account" i]').length) return invalid;
-    const size = value(/^(number of shares|shares|quantity)$/i);
+    const ticker = value(/^(ticker|symbol)$/i);
+    if (order.id) coin=/^[A-Z]{2,}USD$/.test(ticker);
+    const size = value(coin ? /^(number of units|units|quantity)$/i : /^(number of shares|shares|quantity)$/i);
     const amount = value(/^(amount in usd|dollar amount|amount \(usd\))$/i);
     const price = value(/^limit price(?: \(usd\))?$/i);
     const stop = value(/^stop price(?: \(usd\))?$/i);
     const trail = value(/^trail(?:ing)? (?:price|amount|percentage|percent)$/i);
     const type = value(/^order type$/i)?.toLowerCase();
     if (direction!==undefined && (!['buy','sell'].includes(direction) || !type?.endsWith(' '+direction))) return invalid;
-    const ticker = value(/^(ticker|symbol)$/i);
     const orderId=value(/^(order id|order number)$/i);
     const names={'order pending':'pending',pending:'pending',submitted:'submitted',accepted:'accepted',
       'partially filled':'partially_filled',executed:'filled',filled:'filled',rejected:'rejected',
@@ -568,7 +578,7 @@ function inspect({step,order,original,diagnose=false}) {
     const status=Object.hasOwn(names,label) ? names[label] : null;
     // A status and an explicit fill must describe the same order state.
     // Do not infer a share count from a dollar order or an absent field.
-    const filled=value(/^(filled quantity|filled shares)$/i);
+    const filled=value(/^(filled quantity|filled shares|filled units)$/i);
     const filled_qty=filled===null ? null : number(filled);
     if (filled_qty!==null) {
       const done=shareUnits(filled_qty), requested=size===null ? null : shareUnits(number(size));
@@ -592,7 +602,7 @@ function inspect({step,order,original,diagnose=false}) {
     if (order.id) {
       if (!headings.some(v=>/^Order details$/i.test(v))) return false;
       if (orderId!==order.id || !status || !/^(market|limit|stop|stop limit|trailing stop) (buy|sell)$/.test(type) ||
-          !ticker || !/^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(ticker) || (size===null)===(amount===null)) return invalid;
+          !ticker || !/^(?:[A-Z]{1,6}(?:[.-][A-Z]{1,2})?|[A-Z]{2,7}USD)$/.test(ticker) || (size===null)===(amount===null)) return invalid;
       const [,kind,direction]=/^(.+) (buy|sell)$/.exec(type);
       const trailing=kind==='trailing stop';
       const details={order_id:orderId,status,symbol:ticker,type:kind.replace(' ','_'),side:direction,
@@ -760,7 +770,7 @@ export async function reviewTicket(page, order, previewOnly=false) {
           const next=await handle.evaluate(item=>item.review);
           if (next) {
             const cents=s=>BigInt(s.split('.')[0]+(s.split('.')[1] ?? '').padEnd(8,'0'));
-            if (!approveReview || cents(next.fee.amount)!==cents(review.fee.amount) ||
+            if (!approveReview || cents(next.fee.amount)!==cents(review.fee?.amount ?? '0') ||
                 cents(next.estimated_value.amount)!==cents(review.estimated_value.amount)) throw Error();
             await approveReview(next);
             const committed=await page.evaluate(inspect,{step:'commit',order,original:handle});

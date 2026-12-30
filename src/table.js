@@ -1,3 +1,4 @@
+import { unit } from './orders.js';
 const label = s => s.replaceAll('_',' ').replace(/^./,c => c.toUpperCase());
 const display = (value,empty = 'unknown') => {
   if (value == null) return empty;
@@ -60,15 +61,15 @@ export function table(data) {
     if (data.price && data.symbol) return data.symbol+'  '+display(data.price)+(data.market_status ? ' · Market '+data.market_status : '')+
       '\nPrice shown by Sarwa Trade. It may be delayed. Retrieved '+data.retrieved_at;
     if (data.order) return 'Sarwa Trade · Preview only · Not submitted\n'+details(data.order)+
-      '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+display(data.fee)+
-      (data.order.side==='buy'?'\nEstimated cost including fee  ':'\nEstimated proceeds after fee  ')+display(data.estimated_total)+
+      '\nEstimated value  '+display(data.estimated_value)+'\nFee  '+(data.fee ? display(data.fee) : 'Not shown by Sarwa')+
+      (!data.fee ? '\nEstimated total  ' : data.order.side==='buy'?'\nEstimated cost including fee  ':'\nEstimated proceeds after fee  ')+display(data.estimated_total)+
       '\nTicket checks  '+data.checks.replaceAll('_',' ')+
       (data.market_status ? '\nMarket  '+data.market_status : '')+
-      (data.position_qty ? '\nPosition  '+data.position_qty+' shares'+(data.available_shares?'':' · Available shares unverified.') : '')+
-      (data.estimated_shares ? '\nEstimated shares  '+data.estimated_shares : '')+
+      (data.position_qty ? '\nPosition  '+data.position_qty+' '+unit(data.order.symbol)+(data.available_shares?'':' · Available '+unit(data.order.symbol)+' unverified.') : '')+
+      (data.estimated_shares ? '\nEstimated '+unit(data.order.symbol)+'  '+data.estimated_shares : '')+
       (data.price ? '\nPrice  '+display(data.price) : '')+
       (data.buying_power ? '\nBuying power  '+display(data.buying_power) : '')+
-      (data.available_shares ? '\nShares available  '+data.available_shares : '');
+      (data.available_shares ? '\nAvailable '+unit(data.order.symbol)+'  '+data.available_shares : '');
     // An order has shares or dollars, and only a limit order has a limit.
     // Those gaps are part of the order, not figures that failed to load.
     const shown=Object.fromEntries(Object.entries(data).filter(([key,v])=>
@@ -77,11 +78,11 @@ export function table(data) {
   }
   if (data.status === 'draft') {
     const {symbol,side,type,qty,notional,limit_price} = data.order;
-    const size = qty ? qty + ' shares' : notional + ' USD';
+    const size = qty ? qty + ' ' + unit(symbol) : notional + ' USD';
     const lines = ['Order draft · Not submitted',label(side) + ' ' + symbol + ' · ' + size + ' · ' + label(type)];
     if (data.order.stop_price) lines.push('Triggers at ' + data.order.stop_price + ' USD');
     if (data.order.trail_price || data.order.trail_percent) lines.push('Trails by ' + (data.order.trail_price ? data.order.trail_price + ' USD' : data.order.trail_percent + '%'));
-    if (limit_price) lines.push('Limit ' + limit_price + ' USD per share · Gross at limit before fees ' + display(data.gross_at_limit));
+    if (limit_price) lines.push('Limit ' + limit_price + ' USD per ' + unit(symbol).slice(0,-1) + ' · Gross at limit before fees ' + display(data.gross_at_limit));
     return [...lines,data.review,'Open Sarwa Trade manually with opensarwa review --trade'].join('\n');
   }
   if (data.source === 'paper') {
