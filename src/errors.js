@@ -17,6 +17,7 @@ export const explanations = {
   chart_period_unavailable: 'Sarwa does not offer this period for this chart. Shares use 1d to 5y and crypto uses 6h to 2y.',
   options_unavailable: 'Sarwa shows no options for this asset.',
   options_unverified: 'The options screen could not be read reliably. No contracts are returned. Try again.',
+  option_order_unverified: 'The option order form could not be verified. No order was sent.',
   option_not_listed: 'Sarwa does not list that expiry date or strike. Run the command without --expiry or --strike to see the choices.',
   trade_search_unavailable: 'Trade search did not accept the ticker. No order was sent.',
   trade_asset_unverified: 'Could not verify exactly one matching stock, ETF or crypto pair in Sarwa search. No order was sent.',

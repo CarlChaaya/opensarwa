@@ -77,6 +77,37 @@ function inspect({step,order,original,diagnose=false}) {
   };
   const shareUnits=n=>units(n,9);
   const shareScale=10n**9n;
+  // A dollar purchase can open its own confirmation page. Accept only the
+  // complete page, with exactly this order's asset, amount, fee and total.
+  if (location.pathname==='/trade/asset/order/market/confirm' && ['inlineResult','commit'].includes(step)) {
+    if (dialogs.length!==1 || side!=='buy' || order.type!=='market' || !notional || crypto) return invalid;
+    const shown=[],walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const value=walker.currentNode.data.trim().replace(/\s+/g,' ');
+      if (value && visible(walker.currentNode.parentElement) && !walker.currentNode.parentElement.closest('button,[role=button]')) shown.push(value);
+    }
+    const page=/^Buy (\S+) in \$\|\$([\d,.]+)\|Please confirm your purchase\|Order type\|Market buy\|Estimated price\|\$([\d,.]+)\|Estimated number of shares\|([\d,.]+)\|Buying power\|\$([\d,.]+)\|Fee\|\$([\d,.]+)\|Total cost\|\$([\d,.]+)$/.exec(shown.join('|'));
+    const wait=step==='commit' ? invalid : false;
+    if (!page || page[1]!==symbol || final.length!==1 || find(root,'input,textarea,select,[contenteditable=true]').length) return wait;
+    try {
+      const [amount,price,shares,power,fee,total]=page.slice(2).map(n=>{
+        if (!/^(?:\d{1,3}(?:,\d{3})+|\d{1,12})(?:\.\d{1,8})?$/.test(n)) throw Error();
+        return units(n.replaceAll(',',''));
+      });
+      const gap=price*shares/10n**8n-amount;
+      if (amount!==units(notional) || total!==amount+fee || total>power || (gap<0n ? -gap : gap)>price/10n**5n+10n**6n) return wait;
+      const button=final[0],review={estimated_value:{amount:notional,currency:'USD'},fee:{amount:page[6].replaceAll(',',''),currency:'USD'}};
+      if (button.matches(':disabled,[aria-disabled=true]') || button.closest('a,form')) return wait;
+      if (step!=='commit') return {button,root,url:location.href,review};
+      // The price can move while the page is open. The dollars cannot.
+      const rect=button.getBoundingClientRect();
+      if (original.button!==button || original.root!==root || original.url!==location.href ||
+          JSON.stringify(original.review)!==JSON.stringify(review) ||
+          !button.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))) return invalid;
+      button.click();
+      return {clicked:true};
+    } catch { return invalid; }
+  }
   if (step==='inlineResult') {
     if (receipt && (review || final.length)) return invalid;
     step=receipt ? 'receipt' : 'review';

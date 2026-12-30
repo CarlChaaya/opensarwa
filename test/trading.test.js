@@ -470,13 +470,13 @@ test('the inline dollar ticket requires explicit approval, checks funds and repl
 test('an extra order review needs a separate approval and uncertain inline submissions are never retried',async t=>{
   const {run,setup,events}=fixture(t);
   const account=await setup();
-  for (const kind of ['confirm','changed','wrong','lost']) {
+  for (const kind of ['confirm','purchase','purchase-fee','purchase-total','changed','wrong','lost']) {
     const args=['trade','submit',...flags({symbol:'XYZ',type:'market',side:'buy',notional:'20',account,client_order_id:kind})];
     const screen={TEST_TICKET:'inline',TEST_INLINE:kind};
     const n=events().length;
     const {result,err}=await run(args,'SUBMIT XYZ',screen);
     const steps=events().slice(n).split('\n').filter(v=>v==='click');
-    if (kind==='confirm') {
+    if (['confirm','purchase'].includes(kind)) {
       assert.equal(result.status,'ok');
       assert.equal(result.data.order_id,'venue-inline');
       assert.match(err,/Type CONFIRM XYZ/);

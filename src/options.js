@@ -1,3 +1,4 @@
+import { contractSymbol, optionContract } from './orders.js';
 import { Blocked } from './values.js';
 
 // Reads the options screens. It opens lists and contract details only, never
@@ -199,7 +200,8 @@ export async function readOptions(page, {symbol,expiry,type,strike}, timeout = 1
   await press('expiry',{label});
   await press('type',{label});
   const rows = await readList(label);
-  const contracts = rows.map(row => optionRow(row,type)).sort((a,b) => a.strike.amount - b.strike.amount);
+  const contracts = rows.map(row => optionRow(row,type)).sort((a,b) => a.strike.amount - b.strike.amount)
+    .map(row => ({symbol:contractSymbol({symbol,expiry,type,strike:row.strike.amount}),...row}));
   if (!strike) return {expirations,contracts};
   const listed = contracts.find(item => Number(item.strike.amount) === Number(strike));
   if (!listed) throw new Blocked('option_not_listed');
@@ -214,4 +216,88 @@ export async function readOptions(page, {symbol,expiry,type,strike}, timeout = 1
       await page.waitForTimeout(300);
     }
   }
+}
+
+// Reads and fills the order form for buying a contract. It opens the form and
+// its price editor, never Review Order or Place Order.
+function form({step, details, title, original}) {
+  const visible = el => el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && el.getClientRects().length > 0;
+  const text = el => el.innerText.trim().replace(/\s+/g,' ');
+  if (window !== top || location.origin !== 'https://www.sarwa.co' ||
+      [...document.querySelectorAll('input[type=password],input[autocomplete~="one-time-code" i],[role=alert]')].some(visible)) return {error:true};
+  const path = {buy:'view-option-details',editor:'edit-conditional-order-price',save:'edit-conditional-order-price'}[step] ?? 'edit-options-order';
+  const root = [...document.querySelectorAll('[role=dialog]')].filter(visible).at(-1);
+  if (!root || location.pathname !== '/trade/options/' + path) return false;
+  const find = css => [...root.querySelectorAll(css)].filter(visible);
+  const heading = find('h1,h2,[role=heading]')[0], fields = find('input,select,textarea,[contenteditable=true]');
+  if (!heading || text(heading) !== (step === 'buy' ? details : title)) return false;
+  // Each panel slides in over the last one. Use only a control that is on top.
+  const one = list => {
+    if (list.length !== 1) return false;
+    const [el] = list;
+    if (!original) el.scrollIntoView({block:'center',behavior:'instant'});
+    const {x,y,width,height} = el.getBoundingClientRect();
+    if (!el.contains(document.elementFromPoint(x + width/2,y + height/2)) || el.closest('a,form') || el.matches(':disabled,[aria-disabled=true]')) return false;
+    if (!original) return el;
+    if (el !== original) return {error:true};
+    el.click();
+    return {clicked:true};
+  };
+  const button = pattern => one(find('button,[role=button]').filter(el => pattern.test(text(el))));
+  const words = [], walker = document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const value = walker.currentNode.data.trim().replace(/\s+/g,' ');
+    if (value && visible(walker.currentNode.parentElement)) words.push(value);
+  }
+  if (step === 'buy') return button(/^buy$/i);
+  if (fields.length !== 1 || fields[0].type !== 'text' || fields[0].readOnly) return false;
+  // Sarwa draws the typed number over the field, so only buttons must be on top.
+  if (step === 'qty' || step === 'editor') return !fields[0].disabled && !fields[0].closest('a,form') && fields[0];
+  if (step === 'save') return words.join('|').includes('|Order Expiry|Until next market close|') && button(/^continue$/i);
+  if (step === 'price') return button(/^\$[\d,.]+$/);
+  return {qty:fields[0].value,words};
+}
+
+export async function previewOption(page, {symbol:name,qty,limit_price}, timeout = 12_000) {
+  const contract = optionContract(name);
+  const {contracts:[listed]} = await readOptions(page,contract,timeout);
+  const [year,month,day] = contract.expiry.split('-'), kind = contract.type === 'call' ? 'Call' : 'Put';
+  const strike = '$' + listed.strike.amount.replace(/\B(?=(\d{3})+\.)/g,',');
+  const names = {details:[contract.symbol,strike,kind,[month,day,year.slice(2)].join('/')].join(' '),title:['Buy',contract.symbol,strike,kind].join(' ')};
+  const failed = () => new Blocked('option_order_unverified');
+  async function use(step, value) {
+    const handle = await page.waitForFunction(form,{step,...names},{timeout,polling:150})
+      .catch(error => { throw error.name === 'TimeoutError' ? failed() : error; });
+    try {
+      const el = handle.asElement();
+      if (!el) throw failed();
+      if (value === undefined) {
+        const result = await page.evaluate(form,{step,...names,original:handle});
+        if (!result?.clicked) throw failed();
+      } else {
+        await el.fill(value,{timeout:3000});
+        if ((await el.inputValue()).replaceAll(',','') !== value) throw failed();
+      }
+    } finally { await handle.dispose(); }
+  }
+  await use('buy');
+  await use('qty',qty);
+  await use('price');
+  await use('editor',limit_price);
+  await use('save');
+  // The figures follow the new size and limit a moment later. Accept only a
+  // complete form whose total is exactly 100 shares per contract plus the fee.
+  const cents = value => { const [whole,part = ''] = usd(value).amount.split('.'); return BigInt(whole + part.replace(/0+$/,'').padEnd(2,'0')); };
+  const money = n => ({amount:n/100n + '.' + String(n%100n).padStart(2,'0'),currency:'USD'});
+  for (const until = performance.now() + timeout; performance.now() < until; await page.waitForTimeout(200)) {
+    const shown = await page.evaluate(form,{step:'read',...names});
+    if (shown?.error) throw failed();
+    const match = shown && /^([^|]+)\|Number of contracts\|Order type\|Limit buy order\|Limit price\|(\$[\d,.]+)\|Fee\|(\$[\d,.]+)\|Estimated cost\|(\$[\d,.]+)\|Buying power\|(\$[\d,.]+)\|Review Order$/i.exec(shown.words.join('|'));
+    if (!match || shown.qty.replaceAll(',','') !== qty) continue;
+    const [limit,fee,total,power] = match.slice(2).map(cents), value = BigInt(qty)*100n*limit;
+    if (limit !== cents('$' + limit_price) || total !== value + fee) continue;
+    return {review:{...(listed.price && {price:listed.price}),fee:money(fee),estimated_value:money(value),buying_power:money(power),
+      checks:total > power ? 'insufficient_buying_power' : 'passed'}};
+  }
+  throw failed();
 }

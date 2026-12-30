@@ -12,7 +12,7 @@ Orders go through the Trade ticket on the Sarwa website. [Practice with paper tr
 | --- | --- | --- | --- |
 | Current and past prices | Yes | Yes | Current only |
 | Market order | Yes | Yes | No |
-| Limit order | Yes | Yes | No |
+| Limit order | Yes | Yes | Preview a buy only |
 | Stop, stop limit and trailing stop | Yes | No | No |
 
 You can also check an order, list visible pending orders and cancel one. OpenSarwa cannot place recurring orders or change an order that is already open.
@@ -49,7 +49,13 @@ opensarwa trade options SYMBOL --expiry 2027-01-15 --type put
 opensarwa trade options SYMBOL --expiry 2027-01-15 --type put --strike 150
 ```
 
-The first command lists expiration dates. The second lists every strike for one date, with its price, breakeven and change. The third adds the bid, ask, volume, open interest and greeks for one contract. Prices are indicative and per share. A contract normally covers 100 shares. OpenSarwa only reads options and cannot order them.
+The first command lists expiration dates. The second lists every strike for one date, with its price, breakeven and change. The third adds the bid, ask, volume, open interest and greeks for one contract. Prices are indicative and per share. A contract normally covers 100 shares.
+
+Each contract has a symbol, such as `AAPL270115C00340000`. Use it to see the real fee and total for a buy. This opens Sarwa's order form and stops there. OpenSarwa cannot submit option orders.
+
+```sh
+opensarwa trade preview AAPL270115C00340000 --side buy --type limit --qty 1 --limit-price 6.00
+```
 
 ### Preview an order
 
@@ -81,7 +87,7 @@ opensarwa trade preview SYMBOL --side sell --qty 0.5
 ```
 
 - **Stop already reached.** `stop_already_reached` in `checks` means the stop is on the wrong side of the current price, so Sarwa would trigger it at once. OpenSarwa will not submit it.
-- **Crypto.** Use the USD pair with `--notional`, or `--qty` for units. Market and limit orders are supported, and a limit always lasts up to 90 days. Sarwa shows no fee on the crypto ticket, so `fee` is absent and the price can already include one. Selling crypto has not been tried on a real account yet, so preview it first.
+- **Crypto.** Use the USD pair with `--notional`, or `--qty` for units. Market and limit orders are supported, and a limit always lasts up to 90 days. Sarwa shows no fee on the crypto ticket, so `fee` is absent and the price can already include one. Sarwa asks you to accept its crypto agreement before your first crypto order. Read and accept it yourself in Sarwa. Selling crypto has not been tried on a real account yet, so preview it first.
 - **Position and availability.** `position_qty` is the holding shown under **Positions**. It does not establish how many shares are reserved or available to sell. `available_shares` appears only when Sarwa explicitly shows a tradable quantity. Check availability in Sarwa before selling.
 - **Choosing Sell.** On supported tickets, OpenSarwa can use a paired Buy/Sell switch while the size is zero and a separate `Buy SYMBOL` action is disabled. If the switch is missing or inactive, you may see `trade_sell_unavailable`. Sell may stay inactive without a holding.
 - **Unrecognized controls.** `trade_side_unverified` means OpenSarwa could not safely distinguish the selector from an order action. It stops before pressing the ambiguous control. A successful buy preview cannot establish that a sale will work.

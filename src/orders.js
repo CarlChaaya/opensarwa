@@ -3,7 +3,19 @@ import { input, money, operation } from './contracts.js';
 
 // Crypto is named by its USD pair, such as BTCUSD.
 export const isCrypto = symbol => /^[A-Z]{2,7}USD$/.test(symbol);
-export const unit = symbol => isCrypto(symbol) ? 'units' : 'shares';
+// An option contract has its standard symbol: ticker, expiry, C or P, strike.
+export const contractSymbol = ({symbol,expiry,type,strike}) => {
+  const [whole,part = ''] = strike.split('.');
+  return symbol + expiry.slice(2).replaceAll('-','') + type[0].toUpperCase() + (whole + part.replace(/0+$/,'').padEnd(3,'0')).padStart(8,'0');
+};
+export function optionContract(name) {
+  const match = /^([A-Z]{1,6}(?:[.-][A-Z]{1,2})?)(\d\d)(\d\d)(\d\d)([CP])(\d{5})(\d{3})$/.exec(name);
+  if (!match) return null;
+  const expiry = '20' + match.slice(2,5).join('-'), date = new Date(expiry);
+  if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0,10) !== expiry || !Number(match[6] + match[7])) return null;
+  return {symbol:match[1],expiry,type:match[5] === 'C' ? 'call' : 'put',strike:Number(match[6]) + '.' + match[7].replace(/0$/,'')};
+}
+export const unit = symbol => optionContract(symbol) ? 'contracts' : isCrypto(symbol) ? 'units' : 'shares';
 const quantity = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,6})?$/).regex(/[1-9]/);
 const dollars = z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/).regex(/[1-9]/);
 export const order = input({

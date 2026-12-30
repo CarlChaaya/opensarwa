@@ -335,10 +335,17 @@ async function fixture(context,options) {
             '<div><span>Order status</span><span>Pending</span></div>';
           if (kind==='filled') receipt=receipt.replace('>Pending<','>Filled<')+
             '<div><span>Filled quantity</span><span>0.200001234</span></div><div><span>Average fill price</span><span>$100.00</span></div>';
-          const body=['confirm','changed'].includes(kind) ? confirmation : receipt;
+          // The page Sarwa showed on 30 December 2026 before a dollar purchase.
+          const fee=kind==='purchase-fee' ? 3 : 1;
+          const purchase='<div role="dialog"><button aria-label="Go Back"></button><div>Buy XYZ in $</div><h1>$20.00</h1>'+
+            '<div>Please confirm your purchase</div><div>Order type</div><div>Market buy</div><div>Estimated price</div><div>$100.00</div>'+
+            '<div>Estimated number of shares</div><div>0.20000</div><div>Buying power</div><div>$100.00</div><div>Fee</div><button aria-label="Learn more about Fee"></button><div>$'+fee+'.00</div>'+
+            '<div>Total cost</div><div>$'+(20+fee+(kind==='purchase-total' ? 1 : 0))+'.00</div><button id="final">Place Order</button></div>';
+          const body=kind.startsWith('purchase') ? purchase : ['confirm','changed'].includes(kind) ? confirmation : receipt;
           const screen=kind==='changed' ? body.replace('$1.00','$3.00') :
             kind==='lost' ? body.replace('venue-inline','') : kind==='wrong' ? body.replace('XYZ','OTHER') : body;
           const handler='document.querySelector("#buy").onclick=()=>{const root=document.querySelector("main");'+
+            (kind.startsWith('purchase') ? 'history.pushState(null,"","/trade/asset/order/market/confirm?symbol=XYZ");' : '')+
             'root.innerHTML='+JSON.stringify(screen)+';const last=document.getElementById("final");'+
             'if(last) last.onclick=()=>root.innerHTML='+JSON.stringify(receipt)+';};';
           views['/trade']=views['/trade'].replace("document.querySelector('input').oninput=e=>",handler+"document.querySelector('input').oninput=e=>");

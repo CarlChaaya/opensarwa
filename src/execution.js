@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { z } from 'zod';
 import { decimal, id, input, money, operation } from './contracts.js';
-import { isCrypto, order, unit } from './orders.js';
+import { isCrypto, optionContract, order, unit } from './orders.js';
 import { macApproval, positionCheck, withTradeSession } from './session.js';
 import { readTrade } from './trade.js';
 import { pricePeriods, readChart } from './chart.js';
-import { readOptions } from './options.js';
+import { previewOption, readOptions } from './options.js';
 import { atomicWrite, exists, privateFile } from './storage.js';
 import { reviewTicket } from './ticket.js';
 import { Blocked } from './values.js';
@@ -20,6 +20,12 @@ const params=order.safeExtend({account:id,qty:shares.regex(/[1-9]/).optional(),
   symbol:z.string().regex(/^(?:[A-Za-z]{1,6}(?:[.-][A-Za-z]{1,2})?|[A-Za-z]{2,7}[Uu][Ss][Dd])$/).toUpperCase()
     .describe('Ticker such as AAPL, or a crypto pair such as BTCUSD.')})
   .refine(o=>o.side!=='sell' || !!o.qty,'Sell by share quantity.');
+// Options can be previewed, not submitted, so only the preview takes a contract.
+const previewParams=params.safeExtend({account:id.optional(),type:order.shape.type.default('market'),
+  symbol:z.union([params.shape.symbol,z.string().toUpperCase().refine(name=>!!optionContract(name))])
+    .describe('Ticker such as AAPL, a crypto pair such as BTCUSD, or an option contract such as AAPL270115C00340000.')})
+  .refine(o=>!optionContract(o.symbol) || (o.side==='buy' && o.type==='limit' && /^[1-9]\d{0,3}$/.test(o.qty) && o.time_in_force!=='gtc'),
+    'An option preview is a limit buy of whole contracts that lasts until the market closes.');
 const clientId=z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/);
 const receipt=z.strictObject({
   order_id:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/),
@@ -243,10 +249,10 @@ export function tradeOperations(mode='trade') {
       strike:z.string().regex(/^(?:0|[1-9]\d{0,6})(?:\.\d{1,3})?$/).optional().describe('Adds bid, ask and greeks for one contract. Needs expiry.'),
       account:id.optional()}).refine(o=>!o.strike || !!o.expiry,'A strike needs an expiry.')
       .refine(o=>!isCrypto(o.symbol),'Options cover stocks and ETFs only.'),
-    description:'Read the options Sarwa lists for one stock or ETF. Alone it returns expiration dates. With expiry it returns every call or put with its strike, buy price and breakeven. Add strike for bid, ask, volume and greeks. Prices are indicative and per share, normally 100 shares per contract. Cannot order options.',
+    description:'Read the options Sarwa lists for one stock or ETF. Alone it returns expiration dates. With expiry it returns every call or put with its strike, buy price and breakeven. Add strike for bid, ask, volume and greeks. Prices are indicative and per share, normally 100 shares per contract. Preview a buy with the contract symbol. Options cannot be submitted.',
     data:z.strictObject({source,symbol:order.shape.symbol,type:z.enum(['call','put']).optional(),expiry:z.iso.date().optional(),
       retrieved_at:z.iso.datetime(),expirations:z.array(z.iso.date()).min(1).max(100),
-      contracts:z.array(z.strictObject({strike:money,price:optional(money),breakeven:optional(money),
+      contracts:z.array(z.strictObject({symbol:z.string().describe('Contract symbol for a preview.'),strike:money,price:optional(money),breakeven:optional(money),
         to_breakeven_percent:optional(decimal),change_percent:optional(decimal)})).max(1000).optional(),
       details:z.strictObject({bid:optional(money),bid_size:optional(decimal),ask:optional(money),ask_size:optional(decimal),
         mark:optional(money),last_trade:optional(money),previous_close:optional(money),day_high:optional(money),day_low:optional(money),
@@ -262,9 +268,9 @@ export function tradeOperations(mode='trade') {
   });
   const preview=operation({
     command:prefix+'preview',name:'sarwa_preview_order',partial:false,
-    params:params.safeExtend({account:id.optional(),type:order.shape.type.default('market')}),
-    description:'Preview one stock, ETF or crypto order by symbol and side. Name crypto by its USD pair, such as BTCUSD. Use notional for a USD market buy, or qty for shares or units. Crypto takes market and limit only. Shares also take stop, stop_limit and trailing_stop. The single Trade account is selected automatically. Never submits.',
-    data:z.strictObject({source,order:params,estimated_value:money,estimated_total:money,
+    params:previewParams,
+    description:'Preview one stock, ETF, crypto or option order by symbol and side. For an option, use the contract symbol from sarwa_get_options with side buy, type limit and qty in contracts. Options can be previewed but not submitted. Name crypto by its USD pair, such as BTCUSD. Use notional for a USD market buy, or qty for shares or units. Crypto takes market and limit only. Shares also take stop, stop_limit and trailing_stop. The single Trade account is selected automatically. Never submits.',
+    data:z.strictObject({source,order:previewParams,estimated_value:money,estimated_total:money,
       fee:money.optional().describe('Absent when Sarwa shows no fee, as for crypto. The price can include one.'),
       estimated_shares:decimal.optional().describe('Shares, or units for crypto.'),
       checks:z.enum(['passed','insufficient_buying_power','insufficient_shares','stop_already_reached']),
@@ -273,7 +279,9 @@ export function tradeOperations(mode='trade') {
       position_qty:shares.optional().describe('Displayed holding. Some shares may be reserved.'),
       buying_power:money.optional(),available_shares:decimal.optional(),price:money.optional(),submitted:z.literal(false)}),
     execute:args=>withTradeSession(args.account,open=>open(async (page,validate,account)=>{
-      const {review}=await reviewTicket(page,args,true);
+      const contract=optionContract(args.symbol);
+      if (contract) await reviewTicket(page,{symbol:contract.symbol,side:'buy',type:'market',quote:true},true);
+      const {review}=contract ? await previewOption(page,args) : await reviewTicket(page,args,true);
       validate();
       return {source:'sarwa_trade',order:{...args,account},...review,checks:review.checks ?? 'passed',
         estimated_total:estimatedTotal(args.side,review),submitted:false};

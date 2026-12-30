@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after,before,test } from 'node:test';
 import { chromium } from 'playwright';
 import { tradeOperations } from '../src/execution.js';
-import { expiryDates,optionRow,readOptions } from '../src/options.js';
+import { expiryDates,optionRow,previewOption,readOptions } from '../src/options.js';
 import { table } from '../src/table.js';
 
 let browser,page;
@@ -17,9 +17,9 @@ after(async()=>browser?.close());
 // The asset page with its own Buy and Sell stays mounted beneath the list,
 // which first draws a few strikes and then the rest. A long list opens in the
 // middle and holds only its first rows and those near the scroll position.
-async function site({options=true,title='XYZ $30.00 Call 01/08/27',repeat=false,many=false,skip=false}={}) {
+async function site({options=true,title='XYZ $30.00 Call 01/08/27',repeat=false,many=false,skip=false,form=null}={}) {
   await page.goto('https://www.sarwa.co/trade/asset/XYZ');
-  await page.evaluate(({options,title,repeat,many,skip})=>{
+  await page.evaluate(({options,title,repeat,many,skip,form})=>{
     window.ordered=0;
     const main=document.querySelector('main');
     main.innerHTML='<button aria-selected="true">Buy</button><button aria-selected="false">Sell</button>'+
@@ -57,15 +57,42 @@ async function site({options=true,title='XYZ $30.00 Call 01/08/27',repeat=false,
         history.pushState(null,'','/trade/options/view-option-details?contractSymbol=X');
         const pairs=[['Mark','$1.55'],["Day's high",'-'],['Volume','0'],['Last trade','$1.60'],['Prev close','$1.60'],["Day's low",'$0.09000'],['Open interest','1,651'],['IV','24.37%'],
           ['Delta','0.80'],['Theta','-0.23'],['Rho','0.0638'],['Gamma','0.0218'],['Vega','0.15']];
-        document.body.insertAdjacentHTML('beforeend','<div role="dialog" style="position:fixed;inset:0;background:#fff"><h2>'+title+'</h2><div>Bid</div><h2>$1.50</h2><div>x37</div><div>Ask</div><h2>$1.60</h2><div>44x</div>'+
-          pairs.map(([a,b])=>'<div>'+a+'</div><div>'+b+'</div>').join('')+'<button onclick="window.ordered++">buy</button></div>');
+        document.body.insertAdjacentHTML('beforeend','<div role="dialog" style="position:fixed;inset:0;overflow:auto;background:#fff"><h2>'+title+'</h2><div>Bid</div><h2>$1.50</h2><div>x37</div><div>Ask</div><h2>$1.60</h2><div>44x</div>'+
+          pairs.map(([a,b])=>'<div>'+a+'</div><div>'+b+'</div>').join('')+'<button id="start">buy</button></div>');
+        document.querySelector('#start').onclick=()=>form ? order() : window.ordered++;
       };
       }
+    }
+    // The order form slides in over the contract. Its price has its own editor.
+    function order() {
+      const usd=n=>'$'+n.toLocaleString('en-US',{minimumFractionDigits:2}),ticket={qty:'',limit:'1.6'};
+      const panel=(path,html)=>{
+        history.pushState(null,'',path);
+        const el=document.createElement('div');el.role='dialog';el.style.cssText='position:fixed;inset:0;background:#fff';
+        el.innerHTML='<button aria-label="Go Back"></button><h2>'+(form.title ?? 'Buy XYZ $30.00 Call')+'</h2>'+html;
+        document.body.append(el);el.animate([{transform:'translateX(1200px)'},{transform:'none'}],{duration:400});
+        return el;
+      };
+      const main=panel('/trade/options/edit-options-order','<div>Number of contracts</div><div style="position:relative"><input placeholder="0"><span style="position:absolute;inset:0"></span></div><div>Order type</div><button><div>'+(form.type ?? 'Limit buy order')+'</div></button>'+
+        '<div>Limit price</div><button aria-label="Learn more about Limit price"></button><button id="price"></button><div>Fee</div><div id="fee"></div><div>Estimated cost</div><div id="cost"></div>'+
+        '<div>Buying power</div><div>'+(form.power ?? '$1,000.00')+'</div><button onclick="window.ordered++">Review Order</button>');
+      const show=()=>setTimeout(()=>{
+        const fee=4*(ticket.qty || 0);
+        main.querySelector('#price').innerHTML='<div>$'+Number(ticket.limit).toFixed(3)+'</div>';main.querySelector('#fee').textContent=usd(fee);
+        main.querySelector('#cost').textContent=usd(ticket.qty*(form.multiplier ?? 100)*ticket.limit+fee);
+      },300);
+      main.querySelector('input').oninput=e=>{ticket.qty=e.target.value;show();};
+      main.querySelector('#price').onclick=()=>{
+        const edit=panel('/trade/options/edit-conditional-order-price','<div>The maximum price you’ll pay is:</div><input placeholder="0" value="'+ticket.limit+'"><div>XYZ price</div><div>$31.00</div>'+
+          '<div>Order Expiry</div><div>'+(form.expiry ?? 'Until next market close')+'</div><button>Continue</button>');
+        [...edit.querySelectorAll('button')].at(-1).onclick=()=>{ticket.limit=edit.querySelector('input').value;history.pushState(null,'','/trade/options/edit-options-order');edit.remove();show();};
+      };
+      show();
     }
     if (options) document.querySelector('#open').onclick=()=>{
       history.pushState(null,'','/trade/options/XYZ');document.body.append(layer);draw(0);
     };
-  },{options,title,repeat,many,skip});
+  },{options,title,repeat,many,skip,form});
 }
 const ask={symbol:'XYZ',type:'call'};
 
@@ -130,4 +157,34 @@ test('missing options, unknown choices and a different contract return nothing',
     await assert.rejects(readOptions(page,{...ask,...request},4500),{message});
     assert.equal(await page.evaluate(()=>window.ordered),0);
   }
+});
+
+test('an option buy is previewed on the real form and never reviewed or placed',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-30T15:00:00Z')});
+  const buy={symbol:'XYZ270108C00030000',side:'buy',type:'limit',qty:'2',limit_price:'1.25'};
+  const usd=amount=>({amount,currency:'USD'});
+  await site({form:{}});
+  const shown=await previewOption(page,buy);
+  assert.deepEqual(shown,{review:{price:usd('1.50'),fee:usd('8.00'),estimated_value:usd('250.00'),buying_power:usd('1000.00'),checks:'passed'}});
+  await site({form:{power:'$257.99'}});
+  assert.equal((await previewOption(page,buy)).review.checks,'insufficient_buying_power');
+  for (const form of [{title:'Buy XYZ $35.00 Call'},{type:'Market buy order'},{multiplier:10},{expiry:'Until I cancel (90 days)'}]) {
+    await site({form});
+    await assert.rejects(previewOption(page,buy,4500),{message:'option_order_unverified'},JSON.stringify(form));
+  }
+  assert.equal(await page.evaluate(()=>window.ordered),0);
+});
+
+test('contracts carry the standard symbol that previews accept and submissions refuse',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-30T15:00:00Z')});
+  await site();
+  const {contracts}=await readOptions(page,{...ask,type:'put',expiry:'2027-01-08'});
+  assert.equal(contracts[0].symbol,'XYZ270108P00020000');
+  const [preview,submit]=['previewOrder','submitOrder'].map(method=>tradeOperations().find(o=>o.method===method));
+  const buy={symbol:'xyz270108p00020000',side:'buy',type:'limit',qty:'1',limit_price:'1.25'};
+  assert.equal(preview.params.parse(buy).symbol,contracts[0].symbol);
+  for (const change of [{side:'sell'},{type:'market',limit_price:undefined},{qty:'0.5'},{time_in_force:'gtc'},{symbol:'XYZ271308P00020000'}]) {
+    assert.ok(!preview.params.safeParse({...buy,...change}).success,JSON.stringify(change));
+  }
+  assert.ok(!submit.params.safeParse({...buy,account:'0123456789abcdef',client_order_id:'x'}).success);
 });
