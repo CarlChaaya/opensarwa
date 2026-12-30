@@ -6,7 +6,7 @@ import { appendFileSync, existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
 import { loginURL } from '../src/dashboard.js';
-import { account, dashboard, investHome, orderPage, section } from './fixtures.js';
+import { account, dashboard, investHistory, investHome, orderPage, section } from './fixtures.js';
 
 const home = process.env.HOME;
 assert.match(basename(home), /^opensarwa-test-/);
@@ -433,7 +433,7 @@ async function fixture(context,options) {
           '<button onclick="location.reload()"><h3>PRIVATE</h3> Risk 3/7 Account Balance Earnings $10.00 0% $0.00</button>';
       }
       if (process.env.TEST_PAGE === 'combined') {
-        views['/home'] = investHome.replace('$250.00','$301.00').replace('$25.00','$26.00') +
+        views['/home'] = (process.env.TEST_INVEST_HISTORY ? investHistory() : investHome).replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
         const unread={holdings:'<div>US Bonds',activity:'Dividends received'}[process.env.TEST_INVEST_UNREAD];
         if (unread) views['/home'] = views['/home'].replace(unread,unread==='Dividends received'?'PRIVATE':'<div>PRIVATE');

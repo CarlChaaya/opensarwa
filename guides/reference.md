@@ -17,6 +17,7 @@
 ```sh
 opensarwa positions list
 opensarwa activities list --limit 5
+opensarwa activities list --history --from 2025-01-01
 ```
 
 These commands display private information. Use `opensarwa review` to compare it with the site. The review window has normal account rights. Close it when you finish. Reads run on request.
@@ -33,7 +34,7 @@ These commands display private information. Use `opensarwa review` to compare it
 
 The Home total is shown only when the visible balances reconcile. It can include joint accounts and different valuation times. Cash is already part of account value. Buying power, unsettled funds and [cash available to withdraw](https://help.sarwa.co/hc/en-us/articles/4410507848721-Why-is-my-Available-to-Withdraw-balance-less-than-my-cash-balance) have different meanings.
 
-Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. OpenSarwa cannot establish a complete ledger, live open orders or historical portfolio performance from those views.
+Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest activity. OpenSarwa cannot establish a complete Trade ledger, live open orders or historical portfolio performance from those views.
 
 ## Check the connection without displaying amounts
 
@@ -67,7 +68,7 @@ In JSON output, `checked` means the check ran. Look for `matched` or `matched_af
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -98,7 +99,7 @@ try {
 | `portfolio` | `getPortfolio({account, activity_limit})` | `sarwa_get_portfolio` |
 | `cash` | `getCash({account})` | `sarwa_get_cash` |
 | `positions list` | `listPositions({account})` | `sarwa_list_positions` |
-| `activities list` | `listActivities({account, from, to, limit})` | `sarwa_list_activities` |
+| `activities list` | `listActivities({account, from, to, limit, history})` | `sarwa_list_activities` |
 | `orders prepare` | `prepareOrder({symbol, side, type, qty, limit_price})` | `sarwa_prepare_order` |
 
 Use `createTradingClient()` or `mcp --trade` for supervised orders. For [direct orders](trading.md#direct-live-trading), choose `createLiveClient()` or `mcp --live` and replace the CLI prefix `trade` with `live`.
@@ -144,7 +145,14 @@ When Trade supplies the comparison figure, `home_balance` preserves the Home val
 
 `balance_difference` is the comparison figure minus cash and visible holdings. A positive value means the components fall short. A negative value means they exceed the balance. Never add the difference to cash or infer missing assets. A null difference indicates insufficient evidence.
 
-Activity dates are inclusive as displayed, with no assumed timezone. Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD` and `--limit` from 1 to 100 per account (default 50). Coverage reports observed, accepted, ambiguous and unsupported rows before filtering. An empty array means no recognized rows matched the filter. Never automatically deduplicate identical trades.
+Activity dates are inclusive as displayed, with no assumed timezone. Use `--from YYYY-MM-DD`, `--to YYYY-MM-DD` and `--limit` from 1 to 1000 per account (default 50, or 1000 with `--history`). Coverage reports observed, accepted, ambiguous and unsupported rows before filtering. An empty array means no recognized rows matched the filter. Never automatically deduplicate identical trades.
+
+**Older Invest activity.** Add `--history`, or `history: true` in Node.js or MCP, to scroll back through Sarwa's Invest list. Add `--from` to stop at a date, which is faster. A long list can take a minute or more, so allow at least four minutes per tool call.
+
+- `coverage.complete` is `true` only if every row in the requested dates was read, down to Sarwa's own end-of-list note. If time runs out, you get the newest rows with `complete: false`.
+- `coverage.truncated` is separate. It means more rows matched than `--limit` allows. Narrow the dates to see the rest.
+- Sarwa removes rows from the page while scrolling. OpenSarwa joins the pieces by date and requires the overlap to be identical. If the pieces disagree, activity is `null` with an entry in `issues`.
+- Trade still returns recent activity only, with `complete: false`.
 
 Use `createPaperClient({persistent:true})` for the CLI's simulation. The client provides `listAccounts`, `getAccount`, `listPositions`, `listActivities`, `getPortfolioHistory`, `previewOrder`, `submitOrder`, `getOrder`, `listOrders`, `replaceOrder`, `cancelOrder` and `advanceMarket`. Use `client_order_id` for submissions and `id` for lookups. A replacement needs a new ID and the remaining quantity. Reusing an ID with different instructions produces `order_conflict`. Inspect the returned order status, including rejections.
 
@@ -170,4 +178,4 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.21.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.
+The last command creates `opensarwa-0.4.0-rc.22.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.

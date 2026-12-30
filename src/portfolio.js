@@ -1,10 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Blocked } from './values.js';
 import { investButton } from './dashboard.js';
-import { investActivity, investPositions } from './invest.js';
+import { dateGroups, investActivity, investHistory, investPositions, joinGroups } from './invest.js';
 
 const detail = '/home/invest/account-detail';
 const portfolio = '/home/invest/portfolio-detail';
+const historyTime = 60_000;
 
 // Sarwa has labelled these tabs both ways. Accept only these exact names.
 const tabs = {
@@ -100,10 +101,65 @@ async function panel(page, mode, stage) {
   return data;
 }
 
+// The site drops rows from the middle of a long list and leaves a blank gap.
+// Read only the rendered stretch from just above the screen down to the end,
+// then scroll to the end so that the site adds the next stretch.
+function stretch({path, nudge}) {
+  if (location.origin !== 'https://www.sarwa.co' || location.pathname !== path || location.hash) return null;
+  const visible = e => !e.closest('[hidden],[aria-hidden=true],script,style,svg') &&
+    e.checkVisibility({ opacityProperty:true, visibilityProperty:true }) && e.getClientRects().length;
+  const dated = /^[A-Z][a-z]{2} \d{1,2} *, \d{4}$/;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), nodes = [];
+  while (walker.nextNode()) {
+    const text = walker.currentNode.data.replace(/\s+/g,' ').trim(), el = walker.currentNode.parentElement;
+    if (text && visible(el)) nodes.push({ text,el });
+  }
+  const start = nodes.findIndex(({text},i) => dated.test(text) && /^Transactions$/i.test(nodes[i - 1]?.text));
+  if (start < 0) return null;
+  let list = nodes[start].el;
+  while (list && !(list.scrollHeight > list.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(list).overflowY))) {
+    list = list.parentElement;
+  }
+  const edge = list ? list.getBoundingClientRect().top - 3*list.clientHeight : -Infinity;
+  const near = nodes.slice(start).filter(({el}) => (!list || list.contains(el)) && el.getBoundingClientRect().top >= edge);
+  const first = near.findIndex(({text}) => dated.test(text));
+  const text = first < 0 ? '' : near.slice(first).map(node => node.text).join(' ').match(/^.+\$ ?[\d,.]+/)?.[0] ?? '';
+  const has = name => near.some(node => node.text === name);
+  // A small move back makes a stalled list load again.
+  if (list) list.scrollTop = list.scrollHeight - (nudge ? 1.5*list.clientHeight : 0);
+  return { text,more:has('See More'),ended:has('All records shown') && !has('See More') };
+}
+
+// Returns the rows and whether every row back to "since", or to the start of
+// the account, was read. Running out of time keeps the newest rows.
+async function older(page, recent, since, stage) {
+  const end = performance.now() + historyTime;
+  let groups = dateGroups(recent), rows = investHistory(groups), joined = true, ended = false;
+  if (!rows) throw new Unread(stage,'rows_rejected');
+  for (let idle = 0; idle < 10 && performance.now() < end;) {
+    if (since && rows.at(-1).date < since) return { rows,complete:true };
+    const view = await page.evaluate(stretch, { path:detail,nudge:idle % 2 === 1 });
+    check(page, detail);
+    const next = view?.text && joinGroups(groups,dateGroups(view.text));
+    joined = !!next;
+    ended = joined && view.ended;
+    if (next && next.join(' ') !== groups.join(' ')) {
+      rows = investHistory(next);
+      if (!rows) throw new Unread(stage,'rows_rejected');
+      groups = next;
+      idle = 0;
+    } else idle++;
+    if (view?.more && idle === 2) await press(page.getByText('See More',{ exact:true }), stage);
+    await delay(250);
+  }
+  if (!joined) throw new Unread(stage,'panel_unsettled');
+  // The end note is shown from the start. It counts only once nothing is added.
+  return { rows,complete:ended && performance.now() < end };
+}
+
 // Sarwa keeps earlier panels mounted underneath the current one. Use the only
 // matching control, or the only one on top. Never choose between two.
-async function press(page, role, name, stage) {
-  const found = page.getByRole(role, { name, exact:true });
+async function press(found, stage) {
   const end = performance.now() + 3_000;
   for (let reason = 'control_missing';;) {
     const handles = await found.elementHandles();
@@ -133,7 +189,8 @@ async function press(page, role, name, stage) {
 // Holdings and activity are read separately, so a failure in one leaves the
 // other intact. Returns what could not be read. A failed identity, sign-in or
 // address check still stops everything. "reopen" loads and verifies Home again.
-export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress, reopen) {
+// "history" also reads older activity, back to its optional "since" date.
+export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress, reopen, history) {
   check(page, '/home');
   const issues = [];
   let source;
@@ -171,13 +228,13 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     progress?.('Verified Invest detail panel.');
   }
   async function holdings() {
-    await press(page, 'button', 'View details', 'open_holdings');
+    await press(page.getByRole('button', { name:'View details', exact:true }), 'open_holdings');
     // These panels navigate in the same document. Their own field checks
     // establish readiness even if unrelated deferred scripts still run.
     await page.waitForURL(url => url.pathname === portfolio, { timeout:4_000, waitUntil:'commit' })
       .catch(timedOut('open_holdings','navigation_timeout'));
     same(portfolio);
-    await press(page, 'tab', tabs.positions, 'holdings_tab');
+    await press(page.getByRole('tab', { name:tabs.positions }), 'holdings_tab');
     const { tokens } = await panel(page, 'positions', 'holdings_rows');
     same(portfolio);
     const positions = investPositions(tokens);
@@ -189,7 +246,7 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     if (source && pathname === detail) return same(detail);
     try {
       if (pathname !== portfolio) throw new Unread('return_to_account','navigation_timeout');
-      await press(page, 'button', 'Go Back', 'return_to_account');
+      await press(page.getByRole('button', { name:'Go Back', exact:true }), 'return_to_account');
       await page.waitForURL(url => url.href === source.href, { timeout:4_000, waitUntil:'commit' })
         .catch(timedOut('return_to_account','navigation_timeout'));
     } catch (error) {
@@ -202,13 +259,18 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     }
   }
   async function activity() {
-    await press(page, 'tab', tabs.activity, 'activity_tab');
+    await press(page.getByRole('tab', { name:tabs.activity }), 'activity_tab');
     same(detail);
     const { tokens } = await panel(page, 'activity', 'activity_rows');
     same(detail);
     const rows = investActivity(tokens);
     if (!rows) throw new Unread('activity_rows','rows_rejected');
-    account.activity = rows;
+    if (history) {
+      progress?.('Reading older Invest activity.');
+      const { rows:all,complete } = await older(page,tokens[0],history.since,'activity_rows');
+      same(detail);
+      Object.assign(account,{ activity:all,activityComplete:complete });
+    } else account.activity = rows;
   }
   const opened = await attempt('account', open);
   if (opened) await attempt('account', stats);

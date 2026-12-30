@@ -4,10 +4,10 @@ Run `opensarwa doctor` first. It checks the setup without reading balances.
 
 **What does “ownership unverified” mean?** OpenSarwa recognized the product but couldn't confirm whether it is an individual, joint or corporate account. Check the account in Sarwa before approving access. If you're unsure, close the window.
 
-**Prefer to download the package?** Get it from the [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.21), which also has checksums and build verification instructions. Then run this command.
+**Prefer to download the package?** Get it from the [release page](https://github.com/CarlChaaya/opensarwa/releases/tag/v0.4.0-rc.22), which also has checksums and build verification instructions. Then run this command.
 
 ```sh
-npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.21.tgz
+npm install --global --ignore-scripts ~/Downloads/opensarwa-0.4.0-rc.22.tgz
 ```
 
 **Upgrading?** Install the new version and restart your agent. Your saved sign-in keeps working while it is valid.

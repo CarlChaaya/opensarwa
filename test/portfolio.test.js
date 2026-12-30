@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import { readDashboard } from '../src/dashboard.js';
 import { readPortfolio } from '../src/portfolio.js';
-import { investHome, loading, renderTimeout } from './fixtures.js';
+import { historyDates, investHistory, investHome, loading, renderTimeout } from './fixtures.js';
 import { comparePositions, reconcilePositions } from '../src/values.js';
 
 const home = 'https://www.sarwa.co/home?initial=false';
@@ -264,4 +264,48 @@ test('holdings that differ from the balance are a mismatch, separate from missin
   const a = await setup(investHome.replace('Market Value $225.00','Market Value $200.00'));
   assert.deepEqual(await readPortfolio(page,a,key,'positions'),[]);
   assert.deepEqual(comparePositions(a),{matched:false,difference:{amount:'25.00',currency:'USD'}});
+});
+
+const expected = historyDates.flatMap((date,i) => Array(i%3 ? 1 : 2).fill([date,(i%4+1)+'.20']));
+const seen = a => a.activity.map(row => [row.date,row.amount.amount]);
+
+test('older Invest activity is joined without losing or repeating a row', async () => {
+  for (const options of [{},{more:true}]) {
+    const a = await setup(investHistory(options));
+    assert.deepEqual(await readPortfolio(page,a,key,'activity',undefined,undefined,undefined,{}),[]);
+    assert.deepEqual(seen(a),expected);
+    assert.equal(a.activityComplete,true);
+  }
+});
+
+test('without the history option only the first Invest view is read', async () => {
+  const a = await setup(investHistory());
+  await readPortfolio(page,a,key,'activity');
+  assert.ok(a.activity.length < 40);
+  assert.equal(a.activityComplete,undefined);
+});
+
+test('a start date stops the history read once every row in range is known', async () => {
+  const a = await setup(investHistory()), since = historyDates[50];
+  await readPortfolio(page,a,key,'activity',undefined,undefined,undefined,{since});
+  const rows = seen(a);
+  assert.deepEqual(rows.filter(([date]) => date >= since),expected.filter(([date]) => date >= since));
+  assert.ok(rows.length < expected.length);
+  assert.equal(a.activityComplete,true);
+});
+
+test('history that stops early is never reported as complete', async () => {
+  for (const options of [{ending:false},{ending:false,stall:60},{more:'broken'}]) {
+    const a = await setup(investHistory(options));
+    assert.deepEqual(await readPortfolio(page,a,key,'activity',undefined,undefined,undefined,{}),[]);
+    assert.deepEqual(seen(a),expected.slice(0,a.activity.length));
+    assert.equal(a.activityComplete,false);
+  }
+});
+
+test('history pieces that contradict each other are rejected', async () => {
+  const a = await setup(investHistory({mutate:true}));
+  assert.deepEqual(await readPortfolio(page,a,key,'activity',undefined,undefined,undefined,{}),
+    [issue('activity','activity_rows','panel_unsettled')]);
+  assert.equal(a.activity,null);
 });

@@ -66,7 +66,7 @@ For shares use --qty. Market is the default. For a limit add --type limit --limi
 If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
   positions:'opensarwa positions list [--account <account-id>]\nVisible holdings and cash, checked against the account balance.',
-  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-100>]\nRecent visible activity. History is incomplete.',
+  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-1000>] [--history]\nRecent visible activity. Add --history to scroll back through older Invest activity, as far as --from if given.',
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
   verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',
@@ -87,10 +87,10 @@ function parseOptions(op, args) {
     if (!/^--[a-z]+(-[a-z]+)*$/.test(flag)) throw new Blocked('invalid_command');
     const key = flag.slice(2).replaceAll('-','_');
     if (!Object.hasOwn(op.params.shape,key) || Object.hasOwn(input,key)) throw new Blocked('invalid_command');
-    if (key === 'refresh') { input.refresh = true; continue; }
+    if (['refresh','history'].includes(key)) { input[key] = true; continue; }
     const value = args[++i];
     if (!value || value.startsWith('--')) throw new Blocked('invalid_command');
-    input[key] = ['limit','activity_limit'].includes(key) && /^\d{1,3}$/.test(value) ? Number(value) : value;
+    input[key] = ['limit','activity_limit'].includes(key) && /^\d{1,4}$/.test(value) ? Number(value) : value;
   }
   return input;
 }
@@ -98,7 +98,7 @@ function parseOptions(op, args) {
 function usage(op,paper) {
   const shape = z.toJSONSchema(op.params,{io:'input'});
   const options = Object.entries(shape.properties).map(([name,schema]) => {
-    if (name === 'refresh') return '[--refresh]';
+    if (schema.type === 'boolean') return '[--' + name + ']';
     const flag = '--' + name.replaceAll('_','-');
     const values = schema.enum?.join('|') ?? schema.const ?? schema.format ?? schema.type;
     const part = flag + ' <' + values + '>';

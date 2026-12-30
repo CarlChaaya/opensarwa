@@ -145,7 +145,7 @@ test('every CLI failure has the same error object and names the fields to correc
     return result.error.fields;
   };
   assert.deepEqual(fields('accounts','get'),['account']);
-  assert.deepEqual(fields('activities','list','--limit','500','--from','PRIVATE'),['from','limit']);
+  assert.deepEqual(fields('activities','list','--limit','5000','--from','PRIVATE'),['from','limit']);
   assert.deepEqual(fields('live','submit','XYZ','--side','hold','--notional','20'),['client_order_id','side']);
   // Valid fields in an invalid combination: explain the rule instead.
   const {result}=cli('live','preview','XYZ','--side','sell','--notional','20');

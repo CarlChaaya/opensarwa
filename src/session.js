@@ -474,8 +474,8 @@ export function snapshot() {
   return readAccounts('snapshot');
 }
 
-export function readAccounts(scope, alias) {
-  return inTurn(() => withReader(({read}) => read(scope,alias)));
+export function readAccounts(scope, alias, options) {
+  return inTurn(() => withReader(({read}) => read(scope,alias,options)));
 }
 
 // A trade has no cached reads or shared tab. Keep the profile lock from
@@ -533,10 +533,11 @@ export async function withTradeSession(account, task, live=false, {write=false,s
 
 // Playwright timeouts cover individual calls. Bound the whole read too.
 // On failure the enclosing browser callback closes all outstanding work.
-async function boundedRead(work) {
+const timeLimit = options => options?.history ? 180_000 : 90_000;
+async function boundedRead(work, limit = timeLimit()) {
   let timer;
   const deadline = new Promise((_,reject) => {
-    timer = setTimeout(() => reject(new Blocked('timeout')),90_000);
+    timer = setTimeout(() => reject(new Blocked('timeout')),limit);
   });
   try { return await Promise.race([work(),deadline]); }
   finally { clearTimeout(timer); }
@@ -548,7 +549,7 @@ export async function withReader(work) {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
     return browser(state.slot,false,(page,settle) => work({
-      read:(scope,alias,progress,checkpoint) => boundedRead(() => readApproved(page,state,scope,alias,progress,checkpoint)),
+      read:(scope,alias,options) => boundedRead(() => readApproved(page,state,scope,alias,options),timeLimit(options)),
       validate() {
         const current = approval();
         if (!current || Object.keys(state).some(k => current[k] !== state[k])) throw new Blocked('permission_required');
@@ -603,23 +604,24 @@ async function checkSession(session, perform) {
 
 export async function verify(guided = false, saved = false) {
   if (saved) return checkSession('reused',(progress,checkpoint) =>
-    withReader(({read}) => read('verify',undefined,progress,checkpoint)));
+    withReader(({read}) => read('verify',undefined,{progress,checkpoint})));
   await prepareSignIn(guided);
   return browser(null,true,async context => {
     const state = await temporaryTab(context, page => authorize(page,guided,true));
     return checkSession('closed',(progress,checkpoint) => boundedRead(() =>
-      temporaryTab(context,page => readApproved(page,state,'verify',undefined,progress,checkpoint))));
+      temporaryTab(context,page => readApproved(page,state,'verify',undefined,{progress,checkpoint}))));
   });
 }
 
-async function readApproved(page,state,scope,alias,progress,checkpoint) {
+async function readApproved(page,state,scope,alias,options={}) {
+  const {progress,checkpoint}=options;
   const verifying = scope === 'verify';
   const portfolio = scope==='portfolio' || scope==='portfolio_activity';
   const positions = scope==='positions' || portfolio || verifying;
   const history = scope==='activity' || scope==='portfolio_activity' || scope==='snapshot' || verifying;
   const started=performance.now();
   // Do not spend the remaining request budget waiting on one missing panel.
-  const remaining=()=>Math.max(1000,Math.min(12000,88000-Math.ceil(performance.now()-started)));
+  const remaining=()=>Math.max(1000,Math.min(12000,timeLimit(options)-2000-Math.ceil(performance.now()-started)));
   const home = new URL(state.address).pathname==='/home';
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
@@ -764,7 +766,7 @@ async function readApproved(page,state,scope,alias,progress,checkpoint) {
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
       const issues = await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope,
-        view => inventory(view) === state.inventory, progress, () => returnHome(false));
+        view => inventory(view) === state.inventory, progress, () => returnHome(false), options.history);
       if (scope !== 'snapshot') {
         account.source = 'invest';
         if (issues.length) account.issues = issues;

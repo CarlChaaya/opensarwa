@@ -149,7 +149,7 @@ export function table(data) {
       } else {
         lines.push(records(a.activity));
         const c = a.coverage;
-        lines.push('Incomplete history · Unsupported ' + display(c.unsupported) +
+        lines.push((c.complete ? 'Complete for these dates' : 'Incomplete history') + ' · Unsupported ' + display(c.unsupported) +
           ' · Ambiguous ' + display(c.ambiguous) + (c.truncated ? ' · Limit reached' : ''));
       }
       lines.push(...unreadNotes(a));

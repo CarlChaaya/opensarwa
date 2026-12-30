@@ -114,7 +114,10 @@ export const positions = operation({
 });
 
 const count = z.int().nonnegative();
-const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),limit:z.int().min(1).max(100).default(50)};
+const maxRows = 1000;
+const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),
+  limit:z.int().min(1).max(maxRows).optional().describe('Rows per account. Default 50, or 1000 with history.'),
+  history:z.boolean().optional().describe('Scroll back through older Invest activity, as far as "from" if given. Slower. Trade still returns recent activity only.')};
 
 function matchingDates(rows,{from,to}) {
   return rows?.filter(row => {
@@ -130,7 +133,7 @@ function activityView(a, result, range) {
   return {
     id:a.alias, source:origin(a,result), activity:matches?.slice(0,limit) ?? null,
     coverage:{
-      complete:false, observed:a.activityReport?.observed ?? accepted,
+      complete:a.activityComplete ?? false, observed:a.activityReport?.observed ?? accepted,
       accepted, unsupported:a.activityReport?.unsupported ?? (accepted === null ? null : 0),
       ambiguous:a.activity?.filter(row => row.indistinguishable).length ?? null,
       truncated:matches ? matches.length > limit : null
@@ -139,10 +142,10 @@ function activityView(a, result, range) {
 }
 
 const activityCoverage=z.strictObject({
-  complete:z.literal(false),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
+  complete:z.boolean().describe('True only if every row in the requested dates was read, as shown by Sarwa. Needs history.'),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
   ambiguous:count.nullable(),truncated:z.boolean().nullable()
 });
-const activityRows=z.array(activity).max(100).nullable();
+const activityRows=z.array(activity).max(maxRows).nullable();
 
 // Coverage counts describe the original visible rows. A limited prefix is
 // useful only when both the requested rows and the truncation flag are known.
@@ -158,14 +161,16 @@ function projectActivity({activity,activity_coverage:coverage},range) {
 export const activities = operation({
   dashboard:true, command:'activities list', name:'sarwa_list_activities',
   params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
-  description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. History is incomplete. Preserve indistinguishable rows.',
+  description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. Only recent rows are read unless history is true. Check coverage.complete before calling a list complete. Preserve indistinguishable rows.',
   data:z.strictObject({
-    retrieved_at:z.iso.datetime(), filters:z.strictObject(filters),
+    retrieved_at:z.iso.datetime(), filters:z.strictObject({...filters,limit:z.int().min(1).max(maxRows)}),
     accounts:z.array(z.strictObject({
       id,source,activity:activityRows,coverage:activityCoverage,issues
     }))
   }),
-  fromPortfolio(portfolio,{account,...filters}) {
+  fromPortfolio(portfolio,{account,history,...filters}) {
+    if (history) return;
+    filters.limit ??= 50;
     const accounts=[];
     for (const a of portfolioRows(portfolio,account)) {
       const recent=projectActivity(a,filters);
@@ -174,9 +179,9 @@ export const activities = operation({
     }
     if (accounts.length) return {retrieved_at:portfolio.retrieved_at,filters,accounts};
   },
-  async execute({account,from,to,limit},read = readAccounts) {
-    const range = {from,to,limit};
-    const result = await read('activity',account);
+  async execute({account,from,to,history,limit = history ? maxRows : 50},read = readAccounts) {
+    const range = {from,to,limit,...(history && {history})};
+    const result = await read('activity',account,history && {history:{since:from}});
     return {retrieved_at:new Date().toISOString(),filters:range,
       accounts:result.accounts.map(a => activityView(a,result,range))};
   }

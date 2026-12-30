@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { table, verificationTable } from '../src/table.js';
+import { historyDates } from './fixtures.js';
 
 const home = mkdtempSync(join(tmpdir(), 'opensarwa-test-'));
 const directory = join(home, '.opensarwa');
@@ -414,7 +415,7 @@ test('filtered reads on the semantic dashboard keep account boundaries and disti
 
 test('typed read methods reject invalid filters before any browser access', async () => {
   const api = await import('opensarwa');
-  for (const args of [{from:'2026-02-29'},{from:'2027-01-02',to:'2027-01-01'}, {limit:0},{limit:101},{url:'PRIVATE'}]) {
+  for (const args of [{from:'2026-02-29'},{from:'2027-01-02',to:'2027-01-01'}, {limit:0},{limit:1001},{history:'yes'},{url:'PRIVATE'}]) {
     assert.equal((await api.listActivities(args)).error.reason,'invalid_arguments');
   }
   assert.equal((await api.getAccount()).error.reason,'invalid_arguments');
@@ -1209,4 +1210,35 @@ test('an unreadable Invest section is named in every output without hiding the o
     const old=await command(['snapshot'],{...fixture,TEST_INVEST_UNREAD:'holdings'});
     assert.ok(old.accounts.every(a=>!('issues' in a)));
   } finally {await command(['disconnect']);}
+});
+
+test('older Invest activity is available through the CLI and MCP, and says whether it is complete',async()=>{
+  const fixture={TEST_PAGE:'combined',TEST_INVEST_HISTORY:'1'};
+  await command(['login'],fixture);
+  const client=new Client({name:'history',version:'1'});
+  try {
+    const since=historyDates[50];
+    const result=await command(['activities','list','--history','--from',since],fixture);
+    const [invest,trade]=['invest','trade'].map(source=>result.data.accounts.find(a=>a.source===source));
+    assert.equal(result.data.filters.history,true);
+    assert.equal(invest.activity.at(-1).date,since);
+    assert.equal(invest.coverage.complete,true);
+    assert.equal(invest.coverage.truncated,false);
+    assert.equal(trade.coverage.complete,false);
+    assert.ok(trade.activity.length);
+    assert.match(table(result.data),/Complete for these dates[^]*Incomplete history/);
+
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...fixture}}));
+    await client.listTools();
+    const call=async args=>(await client.callTool({name:'sarwa_list_activities',arguments:{account:invest.id,...args}})).structuredContent.data;
+    const recent=await call({});
+    assert.equal(recent.accounts[0].coverage.complete,false);
+    // Recent rows already in memory can never stand in for the full history.
+    const all=await call({history:true,limit:60});
+    assert.equal(all.freshness.cached,false);
+    assert.equal(all.accounts[0].activity.length,60);
+    assert.equal(all.accounts[0].coverage.accepted,160);
+    assert.deepEqual([all.accounts[0].coverage.complete,all.accounts[0].coverage.truncated],[true,true]);
+    assert.doesNotMatch(JSON.stringify(all),/PRIVATE|TEST|accountNumber/);
+  } finally {await client.close();await command(['disconnect']);}
 });

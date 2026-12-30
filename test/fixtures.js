@@ -65,6 +65,44 @@ export const investHome = overview + '<style>.panel{position:fixed;inset:0;backg
     'setTimeout(()=>el.insertAdjacentHTML("beforeend","<button>Deposits received $50.00</button><button>See More</button>"),150)}'
 ].join('\n') + '</script>';
 
+// Like the site's long list: the first groups stay in the page, a blank gap
+// replaces those scrolled past, and only nearby groups are rendered. The end
+// note is always present, so it proves nothing until the list stops growing.
+export const historyDates = Array.from({length:120},(_,i) =>
+  new Date(Date.UTC(2026,1,3-7*i)).toISOString().slice(0,10));
+export const investHistory = (options={}) => investHome.replace('</script>',() => ';(' + (({dates,more,ending,mutate,stall}) => {
+  const height=60, months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  // Every third group repeats an identical row. Neighbours share amounts.
+  const group=i=>{
+    const [y,m,d]=dates[i].split('-');
+    const row='<button>Dividends received $'+(i%4+1)+'.20</button>';
+    return '<div style="height:'+height+'px;overflow:hidden"><div>'+months[m-1]+' '+Number(d)+', '+y+'</div>'+row+(i%3?'':row)+'</div>';
+  };
+  window.transactions=()=>{
+    const panel=document.querySelector('.panel:last-of-type');
+    panel.innerHTML='<div>Transactions</div><div class="list" style="height:200px;overflow:auto"></div>';
+    const list=panel.querySelector('.list');
+    let shown=20, loaded=more?40:dates.length;
+    const render=()=>{
+      const at=list.scrollTop, first=Math.max(8,Math.floor(at/height)-20);
+      let html='';
+      for (let i=0;i<8;i++) html+=group(i);
+      html+='<div style="height:'+(first-8)*height+'px"></div>';
+      for (let i=first;i<shown;i++) html+=group(i);
+      if (mutate && at>2000) html=html.replaceAll('$1.20','$9.99');
+      list.innerHTML=html+(loaded<dates.length?'<div role="button" onclick="seeMore()">See More</div>':ending?'<div>All records shown</div>':'');
+      list.scrollTop=at;
+    };
+    window.seeMore=()=>{if (more==='broken') return;loaded=dates.length;shown+=10;render()};
+    list.onscroll=()=>setTimeout(()=>{
+      const next=Math.min(stall??loaded,loaded,Math.floor(list.scrollTop/height)+23);
+      if (next>shown) shown=next;
+      render();
+    },40);
+    render();
+  };
+}).toString() + ')(' + JSON.stringify({dates:historyDates,ending:true,...options}) + ');</script>');
+
 // Local page with the visible stages of a Trade order. Never loads resources.
 export const orderPage = `<main><h1>Sarwa Trade</h1><input type="search" placeholder="Search stocks and ETFs">
   <button role="tab" id="orders">Orders</button>

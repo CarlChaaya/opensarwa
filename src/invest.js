@@ -40,6 +40,31 @@ const kinds = {
 };
 const event = new RegExp('^(' + Object.keys(kinds).join('|') + ') ([+-]?) *\\$ *([\\d,.]+)(?: |$)');
 
+// Split a list into one text per date heading.
+export const dateGroups = list => list.replaceAll('−','-').split(/ (?=[A-Z][a-z]{2} \d{1,2} *, \d{4} )/);
+const heading = group => /^[A-Z][a-z]{2} \d{1,2} *, \d{4}/.exec(group)?.[0];
+
+// Join a later piece of the list onto the groups already read. Both must share
+// a date and agree on every group from there on. Only the last known group may
+// have gained rows. Returns null if they do not line up.
+export function joinGroups(known, next) {
+  const from = heading(next[0]) ? known.findIndex(group => heading(group) === heading(next[0])) : -1;
+  if (from < 0) return null;
+  const shared = known.slice(from), last = shared.length - 1;
+  if (next.length < shared.length || !shared.every((group,i) => next[i] === group ||
+      (i === last && next[i].startsWith(group + ' ')))) return null;
+  return [...known.slice(0,from),...next];
+}
+
+// Each date must appear once, newest first. Otherwise the pieces could have
+// been joined in the wrong place.
+export function investHistory(groups) {
+  const rows = investActivity([groups.join(' ')]);
+  if (!rows) return null;
+  const dates = [...new Set(rows.map(row => row.date))];
+  return dates.length === groups.length && dates.every((date,i) => !i || date < dates[i - 1]) ? rows : null;
+}
+
 export function investActivity(tokens) {
   let rest = text(tokens).replace(/^(?:Transactions )+/, '');
   const rows = [], seen = new Map();

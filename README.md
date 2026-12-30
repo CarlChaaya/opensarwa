@@ -37,7 +37,7 @@ You need macOS or Linux and [Node.js](https://nodejs.org/en/download) 22.12 or n
 **1. Install**
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
 ```
 
 **2. Try it with sample accounts.** No sign-in needed.
@@ -104,6 +104,7 @@ Your agent and its provider will see the data it reads. To share balances only, 
 | Check cash and buying power | `opensarwa cash` |
 | List holdings | `opensarwa positions list` |
 | See recent activity | `opensarwa activities list` |
+| See older Invest activity | `opensarwa activities list --history` |
 | Get a price | `opensarwa trade quote AAPL` |
 | Practice trading | `opensarwa paper --help` |
 | Check your setup | `opensarwa doctor` |
@@ -143,7 +144,7 @@ You can place market orders by dollars or shares, check an order and cancel it. 
 ## Node.js
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.21/opensarwa-0.4.0-rc.21.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.22/opensarwa-0.4.0-rc.22.tgz
 ```
 
 ```js
