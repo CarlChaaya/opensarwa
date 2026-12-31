@@ -35,6 +35,7 @@ Keep results compatible. Agents rely on field names, error reasons and schemas, 
 | `src/session.js` | Sign-in, saved session and moving between pages |
 | `src/dashboard.js`, `src/invest.js`, `src/portfolio.js`, `src/trade.js`, `src/activity.js` | Reading what Sarwa shows |
 | `src/ticket.js`, `src/execution.js` | Quotes, previews and real orders |
+| `src/ledger.js` | Checking statements offline |
 | `src/paper.js`, `src/paper-book.js` | Simulated trading |
 | `src/errors.js` | Every error reason and what to do next |
 

@@ -43,7 +43,7 @@ export async function serve(operations, {paper = false, demo = false, trade = fa
     server.registerTool(op.name, {
       description:op.description, inputSchema:op.params, outputSchema:op.output,
       annotations:trade && op.write ? {readOnlyHint:false,destructiveHint:true,openWorldHint:true,idempotentHint:false}
-        : paper || demo || op.name === 'sarwa_prepare_order'
+        : paper || demo || ['sarwa_prepare_order','sarwa_reconcile_statements'].includes(op.name)
         ? {readOnlyHint:!op.write,destructiveHint:!!op.write,openWorldHint:false} : annotations
     }, async (args,{signal}) => response(await op.call(args,reader,signal)));
   }

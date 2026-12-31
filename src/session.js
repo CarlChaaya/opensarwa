@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { atomicWrite, createTurns, exists, privateFile, withLock } from './storage.js';
 import { z } from 'zod';
 import { dashboardURL, loginURL, readDashboard, waitForOverview } from './dashboard.js';
-import { Blocked, reconcilePositions } from './values.js';
+import { Blocked, holdingsChange, reconcilePositions } from './values.js';
 import { readPortfolio } from './portfolio.js';
 import { readActivity } from './activity.js';
 import { readChart } from './chart.js';
@@ -20,6 +20,7 @@ const directory = join(homedir(), '.opensarwa');
 const slots = ['browser','browser-next'];
 const marker = join(directory, 'managed-v1');
 const grant = join(directory, 'permission.json');
+const usage = join(directory, 'session.json');
 const lock = join(directory, 'busy');
 const idle = join(directory, 'idle');
 
@@ -117,10 +118,28 @@ export async function disableLive() {
   return status();
 }
 
+// Two timestamps show how long a sign-in lasted. No account data is stored.
+const unused = {signed_in_at:null,last_read_at:null};
+function sessionTimes() {
+  if (!managed() || !exists(usage)) return unused;
+  try {
+    const time = z.iso.datetime().nullable();
+    return z.strictObject({signed_in_at:time,last_read_at:time}).parse(JSON.parse(readFileSync(usage,'utf8')));
+  } catch { return unused; }
+}
+
+function recordRead(signedIn) {
+  const now = new Date().toISOString();
+  // Only a diagnostic. It must never fail a read that worked.
+  try { atomicWrite(usage,{signed_in_at:signedIn ? now : sessionTimes().signed_in_at,last_read_at:now}); } catch { /* unknown */ }
+}
+
 export async function doctor() {
   const { chromium } = await import('playwright');
+  const state = status();
   return {
-    ...status(),
+    ...state,
+    ...(state.status === 'configured' ? sessionTimes() : unused),
     chromium:existsSync(chromium.executablePath()) ? 'installed' : 'missing',
     debug_logging:Boolean(process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE),
     operation_lock:existsSync(lock) ? 'present' : 'absent'
@@ -130,7 +149,7 @@ export async function doctor() {
 export async function disconnect() {
   if (managed()) await exclusive(() => {
     rmSync(grant, { force: true });
-    rmSync(grant + '.next', {force:true});
+    for (const file of [grant + '.next',usage,usage + '.next']) rmSync(file, {force:true});
     for (const slot of slots) removeProfile(slot);
   });
   return status();
@@ -171,7 +190,23 @@ function backgroundWork(context) {
   };
 }
 
-async function browser(slot, interactive, work) {
+// Quitting an app during a read must not lose a login the site is replacing.
+// Finish that, close the browser and then let the signal take effect. Orders
+// keep the browser's default and stop at once.
+function closeOnSignal(close) {
+  const signals = ['SIGINT','SIGTERM','SIGHUP'];
+  const release = () => { for (const signal of signals) process.off(signal,stop); };
+  function stop(signal) {
+    release(); // A second signal ends the process immediately.
+    void close().catch(() => {}).then(() => process.kill(process.pid,signal));
+  }
+  for (const signal of signals) process.on(signal,stop);
+  return release;
+}
+
+const settling = new WeakMap();
+
+async function browser(slot, interactive, work, reading = false) {
   if (process.env.DEBUG || process.env.PWDEBUG || process.env.DEBUG_FILE) throw new Blocked('debug_enabled');
   const { chromium } = await import('playwright');
   const options = {headless:!interactive, channel:'chromium', chromiumSandbox:true};
@@ -188,10 +223,16 @@ async function browser(slot, interactive, work) {
   }
   const context = await chromium.launchPersistentContext(join(directory,slot), {
     ...options, ...isolation,
+    ...(reading && {handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false}),
     ignoreDefaultArgs: ['--password-store=basic', '--use-mock-keychain']
   }).catch(() => { throw new Blocked('browser_unavailable'); });
   const settle = backgroundWork(context);
   const [page] = context.pages();
+  if (page) settling.set(page,settle);
+  const release = reading && closeOnSignal(async () => {
+    if (page) await settle(page);
+    await context.close();
+  });
   try {
     if (!page || context.pages().length !== 1 || page.url() !== 'about:blank') throw new Blocked('unexpected_browser_state');
     context.on('page', other => { void other.close().catch(() => {}); });
@@ -199,6 +240,7 @@ async function browser(slot, interactive, work) {
   } finally {
     if (page) await settle(page);
     await context.close();
+    if (release) release();
   }
 }
 
@@ -208,6 +250,8 @@ function inventory(snapshot) {
 }
 
 async function openPage(page, address, waitUntil='domcontentloaded') {
+  // Leaving a page cancels its requests, including a login being replaced.
+  await settling.get(page)?.(page);
   const response = await page.goto(address, {waitUntil,timeout:45_000}).catch(error => {
     if (error.name === 'TimeoutError') throw new Blocked(address === loginURL ? 'login_timeout' : 'timeout');
     throw error;
@@ -308,30 +352,35 @@ async function approveLive(terminal,snapshot,signal,prefix='') {
   return alias;
 }
 
-async function authorize(page, guided, once, live=false) {
+async function authorize(page, guided, once, live=false, previousKey) {
   const terminal = guided ? null : createInterface({ input: process.stdin, output: process.stderr, historySize: 0 });
   const cancel = new AbortController();
   terminal?.on('SIGINT', () => cancel.abort());
   terminal?.on('close', () => cancel.abort());
   const ask = prompt => terminal.question(prompt, { signal: cancel.signal });
+  let stage = 'sign_in_page', strayed = false;
   try {
     page.on('close', () => cancel.abort());
     page.on('framenavigated', frame => {
       if (frame === page.mainFrame() && !frame.url().startsWith(new URL(loginURL).origin + '/')) {
+        strayed = true;
         cancel.abort();
         void page.close().catch(() => {});
       }
     });
     await openPage(page, loginURL);
     if (new URL(page.url()).origin !== new URL(loginURL).origin) throw new Blocked('unverified_address');
+    stage = 'sign_in';
     if (guided) {
       // Never race manual login or an OTP page. No DOM reads during sign-in.
       if (once) process.stderr.write('Sign in privately in the Sarwa window. Waiting for the dashboard.\n');
       try {
         await waitForOverview(page);
-      } catch {
-        throw new Blocked(cancel.signal.aborted ? 'approval_cancelled' : 'sign_in_required');
+      } catch (error) {
+        if (error.name === 'TimeoutError' && !page.isClosed()) throw new Blocked('sign_in_timeout');
+        throw error;
       }
+      stage = 'approval';
       if (once) process.stderr.write('Review access in the Mac dialog.\n');
       await macApproval(once ? 'review-once' : 'review', cancel.signal);
     } else {
@@ -342,11 +391,14 @@ async function authorize(page, guided, once, live=false) {
     }
     if (page.url() === loginURL) throw new Blocked('sign_in_required');
     const address = dashboardURL(page.url());
-    const key = randomBytes(32).toString('hex');
+    // Signing in again after expiry keeps the account IDs.
+    const key = previousKey ?? randomBytes(32).toString('hex');
+    stage = 'account_check';
     const snapshot = await readDashboard(page, address, key, undefined, 'accounts');
     const products = snapshot.accounts.map(({product, ownership}) =>
       product + ' (' + (ownership === 'unknown' ? 'ownership unverified' : ownership) + ')');
     let live_account;
+    stage = 'approval';
     if (live) {
       live_account=await approveLive(terminal,snapshot,cancel.signal,
         'Detected '+products.length+' accounts — '+products.join(', ')+'\n');
@@ -363,7 +415,11 @@ async function authorize(page, guided, once, live=false) {
     if (cancel.signal.aborted || page.isClosed() || page.url() !== address) throw new Blocked('approval_cancelled');
     return {address,key,inventory:inventory(snapshot),...(live && {live_account})};
   } catch (error) {
-    if (error.name === 'AbortError') throw new Blocked('approval_cancelled');
+    // Closing the window or leaving the site also breaks the step in progress.
+    if (!(error instanceof Blocked) && (cancel.signal.aborted || page.isClosed())) {
+      error = new Blocked(strayed ? 'unverified_address' : 'approval_cancelled');
+    }
+    if (error instanceof Blocked) error.stage ??= stage;
     throw error;
   } finally { terminal?.close(); }
 }
@@ -377,6 +433,23 @@ async function prepareSignIn(guided) {
     process.stderr.write('Downloading Chromium for private sign-in. Your default browser stays the same.\n');
     installBrowser(false);
     if (!existsSync(chromium.executablePath())) throw new Blocked('browser_install_failed');
+  }
+}
+
+// A sign-in is only useful if a new browser can read with it. Open the saved
+// copy, as every later read does, before it replaces an earlier approval.
+async function checkSaved(state) {
+  for (let retried = false; ; retried = true) {
+    try {
+      return await browser(state.slot,false,page => boundedRead(() => readApproved(page,state,'accounts')));
+    } catch (error) {
+      const known = error instanceof Blocked;
+      if (known && error.message === 'sign_in_required') throw new Blocked('sign_in_not_saved','saved_check');
+      if (retried || (known && !['timeout','unavailable'].includes(error.message))) {
+        if (known) error.stage ??= 'saved_check';
+        throw error;
+      }
+    }
   }
 }
 
@@ -394,7 +467,7 @@ export async function login(guided = false, renew = false, live = false) {
     if (current && exists(join(directory,current.slot),true) && !renew) {
       let snapshot;
       try {
-        snapshot=await browser(current.slot,false,page=>boundedRead(()=>readApproved(page,current,'accounts')));
+        snapshot=await browser(current.slot,false,page=>readSaved(page,current,'accounts'),true);
       } catch (error) {
         // Only an expired session should lead to a new login.
         if (!(error instanceof Blocked) || error.message!=='sign_in_required') throw error;
@@ -419,11 +492,18 @@ export async function login(guided = false, renew = false, live = false) {
     mkdirSync(join(directory,slot), {mode:0o700});
     let committed = false;
     try {
-      const state = await browser(slot,true,page => authorize(page,guided,false,live));
-      atomicWrite(grant, {...state,slot});
+      const approved = await browser(slot,true,page => authorize(page,guided,false,live,renew ? undefined : current?.key));
+      const state = {...approved,slot};
+      process.stderr.write('Checking that the sign-in was saved.\n');
+      await checkSaved(state);
+      atomicWrite(grant, state);
       committed = true;
+      recordRead(true);
       if (current) removeProfile(current.slot);
-      return status();
+      if (current?.live_account && !state.live_account) {
+        process.stderr.write('Direct orders are now off. To enable them again, run opensarwa login --live.\n');
+      }
+      return {...status(),session:'verified',signed_in:true};
     } finally {
       if (!committed) removeProfile(slot);
     }
@@ -498,7 +578,7 @@ export async function withTradeSession(account, task, live=false, {write=false,s
         if (frame===page.mainFrame()) document ??= Math.round(performance.now()-start);
       };
       page.on('framenavigated',committed);
-      const home = await boundedRead(() => readApproved(page,state,'accounts'));
+      const home = await readSaved(page,state,'accounts');
       page.off('framenavigated',committed);
       const ready=performance.now();
       const trade=tradeAccount(home,liveAccount ?? account);
@@ -534,7 +614,7 @@ export async function withTradeSession(account, task, live=false, {write=false,s
 
 // Playwright timeouts cover individual calls. Bound the whole read too.
 // On failure the enclosing browser callback closes all outstanding work.
-const timeLimit = options => options?.history || options?.period ? 180_000 : 90_000;
+const timeLimit = options => options?.history || options?.fills || options?.period ? 180_000 : 90_000;
 async function boundedRead(work, limit = timeLimit()) {
   let timer;
   const deadline = new Promise((_,reject) => {
@@ -544,13 +624,26 @@ async function boundedRead(work, limit = timeLimit()) {
   finally { clearTimeout(timer); }
 }
 
+// Every read with the saved login. Name an ended session as such and note
+// when the login last worked.
+async function readSaved(page,state,scope,alias,options) {
+  try {
+    const result = await boundedRead(() => readApproved(page,state,scope,alias,options),timeLimit(options));
+    recordRead();
+    return result;
+  } catch (error) {
+    if (error instanceof Blocked && error.message === 'sign_in_required') error.stage ??= 'saved_session';
+    throw error;
+  }
+}
+
 export async function withReader(work) {
   if (!managed()) throw new Blocked('permission_required');
   return exclusive(async () => {
     const state = approval();
     if (!state) throw new Blocked('permission_required');
     return browser(state.slot,false,(page,settle) => work({
-      read:(scope,alias,options) => boundedRead(() => readApproved(page,state,scope,alias,options),timeLimit(options)),
+      read:(scope,alias,options) => readSaved(page,state,scope,alias,options),
       validate() {
         const current = approval();
         if (!current || Object.keys(state).some(k => current[k] !== state[k])) throw new Blocked('permission_required');
@@ -562,7 +655,7 @@ export async function withReader(work) {
         await page.goto('about:blank',{waitUntil:'commit',timeout:3000});
       },
       onIdle
-    }));
+    }),true);
   });
 }
 
@@ -627,6 +720,12 @@ async function readApproved(page,state,scope,alias,options={}) {
   // Allow one main-frame GET per requested view. Never follow a site link
   // or accept a destination from the caller or dashboard text.
   let pending, rejected, cashEntry;
+  // While renewing a saved session the site can reload itself through Login.
+  // Allow that once, before anything is read, and only back to this address.
+  let renewal = 'possible';
+  let refuse;
+  const refused = new Promise((_,reject) => { refuse = reject; });
+  refused.catch(() => {});
   async function visit(address) {
     if (rejected) throw new Blocked(rejected);
     pending = address;
@@ -634,7 +733,7 @@ async function readApproved(page,state,scope,alias,options={}) {
     // DOMContentLoaded even after all approved cards and totals are visible.
     const waitForContent=home && address===state.address;
     await openPage(page, address, waitForContent ? 'commit' : 'domcontentloaded');
-    if (pending || rejected) throw new Blocked(rejected || 'unverified_address');
+    if ((pending && renewal !== 'login') || rejected) throw new Blocked(rejected || 'unverified_address');
   }
   async function section(history=false,homeAddress,menuOnly=false) {
     if (rejected) throw new Blocked(rejected);
@@ -683,8 +782,14 @@ async function readApproved(page,state,scope,alias,options={}) {
     const holdings=await readTrade(page, remaining(), scope==='details' || scope==='cash',
       positions ? account.balance : undefined,overview.inventory.home_earnings_reconciled ? account.earnings : null);
     if (account.rechecked && (!holdings?.cash || !holdings.positions?.length)) return;
+    if (scope!=='snapshot' && holdings?.positions?.length) {
+      const change=account.rechecked && holdingsChange(account,holdings);
+      if (change) account.holdingsChange=change;
+      account.positionsObservedAt=holdings.observedAt;
+    }
     if (holdings?.cash) account.cash=holdings.cash;
-    if (holdings?.positions?.length) account.positions=holdings.positions;
+    if (holdings?.positions?.length) account.positions=scope!=='snapshot' ? holdings.positions :
+      holdings.positions.map(({displayed_return,...row})=>row);
     if (holdings?.tradeBalance) {
       account.components=holdings.components;
       account.homeBalance=account.balance;
@@ -719,7 +824,13 @@ async function readApproved(page,state,scope,alias,options={}) {
       pending = undefined;
       return route.fallback();
     }
+    if (frame === page.mainFrame() && request.method() === 'GET' && request.url() === loginURL && renewal === 'possible') {
+      renewal = 'login';
+      pending = state.address;
+      return route.fallback();
+    }
     rejected = request.url() === loginURL ? 'sign_in_required' : 'unverified_address';
+    refuse(new Blocked(rejected)); // The page will not become ready now.
     return route.abort();
   };
   await page.context().route('**/*',guard);
@@ -727,8 +838,10 @@ async function readApproved(page,state,scope,alias,options={}) {
     progress?.('Checking approved accounts on Home.');
     await visit(state.address);
     const selectTable = alias && (positions || scope === 'activity');
-    let result = await readDashboard(page, state.address, state.key, home ? 65000 : undefined,
-      selectTable ? 'accounts' : scope==='cash' ? 'details' : scope);
+    let result = await Promise.race([refused,readDashboard(page, state.address, state.key, home ? 65000 : undefined,
+      selectTable ? 'accounts' : scope==='cash' ? 'details' : scope)]);
+    renewal = 'over';
+    pending = undefined;
     if (inventory(result) !== state.inventory) throw new Blocked('inventory_changed');
     const tradeCount = result.accounts.filter(a => a.product === 'Trade').length;
     if (alias) {
@@ -779,7 +892,8 @@ async function readApproved(page,state,scope,alias,options={}) {
       progress?.(scope === 'activity' ? 'Checking Invest activity.' : 'Checking Invest holdings.');
       checkpoint?.(result,'invest');
       const issues = await readPortfolio(page, account, state.key, scope==='cash' || scope==='portfolio' ? 'positions' : scope,
-        view => inventory(view) === state.inventory, progress, () => returnHome(false), options.history);
+        view => inventory(view) === state.inventory, progress, () => returnHome(false), options.history,
+        options.fills && {...options.fills,until:started+timeLimit(options)-15000});
       if (scope !== 'snapshot') {
         account.source = 'invest';
         if (issues.length) account.issues = issues;

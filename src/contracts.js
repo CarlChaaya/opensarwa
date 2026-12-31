@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Blocked } from './values.js';
-import { explanations, run } from './errors.js';
+import { explanations, run, signInStages } from './errors.js';
 
 export const input = shape => z.strictObject(shape, { error: 'Unexpected arguments. Check the tool schema.' });
 export const id = z.string().regex(/^[a-f0-9]{16}$/);
@@ -12,13 +12,15 @@ export const valuationTime = z.union([z.iso.date(),z.iso.datetime({offset:true})
 const failure = z.strictObject({
   reason:z.enum(Object.keys(explanations)),
   message:z.string(),
+  stage:z.enum(signInStages).optional().describe('Sign-in step that stopped. saved_session means the saved login no longer works.'),
   fields:z.array(z.string()).optional().describe('Parameters to correct.')
 });
 
 // Name the parameters to correct and any broken rule. Never repeat a value
 // or an unrecognized name, since either can contain private text.
 function invalidArguments(issues, shape) {
-  const fields = [...new Set(issues.map(i => i.path[0]).filter(name => Object.hasOwn(shape,name)))].sort();
+  const fields = [...new Set(issues.filter(i => Object.hasOwn(shape,i.path[0]))
+    .map(i => i.path.map((part,n) => typeof part === 'number' ? '[' + part + ']' : (n ? '.' : '') + part).join('')))].sort().slice(0,10);
   const rule = issues.find(i => i.code === 'custom')?.message;
   return {reason:'invalid_arguments', message:rule ?? explanations.invalid_arguments, ...(fields.length && {fields})};
 }
@@ -71,8 +73,8 @@ export function operation({command, name, description, params = input({}), data,
       return session.request(JSON.stringify([command,filters]),refresh,perform,project);
     });
     if (result.status !== 'blocked') return result;
-    const {reason, message} = result;
-    return blocked({reason, message});
+    const {reason, message, stage} = result;
+    return blocked({reason, message, ...(stage && {stage})});
   }
   return {command, name, description, params, output, call};
 }

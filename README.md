@@ -37,7 +37,7 @@ You need macOS or Linux and [Node.js](https://nodejs.org/en/download) 22.12 or n
 **1. Install**
 
 ```sh
-npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
+npm install --global --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.24/opensarwa-0.4.0-rc.24.tgz
 ```
 
 **2. Try it with sample accounts.** No sign-in needed.
@@ -91,7 +91,7 @@ Restart the app and ask:
 
 > Show my Sarwa balances, holdings and buying power. Point out anything that doesn't add up.
 
-**When your sign-in expires**, an agent that can run commands on your Mac can open the window for you with `opensarwa login --guided`. You enter your password and approve. The agent never sees it.
+**When your sign-in expires**, an agent that can run commands on your Mac can open the window for you with `opensarwa login --guided`. You enter your password and approve. The agent never sees it. One successful sign-in is enough: OpenSarwa checks that it was saved, and your account IDs stay the same.
 
 Your agent and its provider will see the data it reads. To share balances only, use `--balances` instead of `--read`.
 
@@ -109,6 +109,7 @@ Your agent and its provider will see the data it reads. To share balances only, 
 | Get a price | `opensarwa trade quote AAPL` |
 | Get past prices | `opensarwa trade history AAPL --period 1y` |
 | Look up options | `opensarwa trade options AAPL` |
+| Check statements for gaps | `opensarwa reconcile statement.json` |
 | Practice trading | `opensarwa paper --help` |
 | Check your setup | `opensarwa doctor` |
 | Remove access | `opensarwa disconnect` |
@@ -155,7 +156,7 @@ You can also check an order and cancel it. Give each order its own reference. Se
 ## Node.js
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.24/opensarwa-0.4.0-rc.24.tgz
 ```
 
 ```js

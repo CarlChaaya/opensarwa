@@ -70,13 +70,39 @@ export const investHome = overview + '<style>.panel{position:fixed;inset:0;backg
 // note is always present, so it proves nothing until the list stops growing.
 export const historyDates = Array.from({length:120},(_,i) =>
   new Date(Date.UTC(2026,1,3-7*i)).toISOString().slice(0,10));
-export const investHistory = (options={}) => investHome.replace('</script>',() => ';(' + (({dates,more,ending,mutate,stall}) => {
+// With "fills", every third date is a purchase and each row opens its own panel.
+export const investHistory = (options={}) => investHome.replace('</script>',() => ';(' + (({dates,more,ending,mutate,stall,fills}) => {
   const height=60, months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
   // Every third group repeats an identical row. Neighbours share amounts.
   const group=i=>{
     const [y,m,d]=dates[i].split('-');
+    if (fills) {
+      const [name,total]=i===6 ? ['Assets sold','300.00'] : i%3===1 ? ['Funds invested','960.00'] : ['Dividends received',(i%4+1)+'.20'];
+      return '<div style="height:'+height+'px;overflow:hidden"><div>'+months[m-1]+' '+Number(d)+', '+y+'</div>'+
+        '<button onclick="fills('+i+')"><div>'+name+'</div><div>$'+total+'</div></button></div>';
+    }
     const row='<button>Dividends received $'+(i%4+1)+'.20</button>';
     return '<div style="height:'+height+'px;overflow:hidden"><div>'+months[m-1]+' '+Number(d)+', '+y+'</div>'+row+(i%3?'':row)+'</div>';
+  };
+  window.fills=i=>{
+    const [y,m,d]=dates[i].split('-'), cell=text=>'<div>'+text+'</div>';
+    const [total,note,rows]=i===6 ? ['300.00','Sold 1 assets.',[['AAA','2.5','$120.00','$300.00']]] :
+      i%3===1 ? ['960.00','Bought 2 assets.',[['AAA','5.0000','$110.00','$550.00'],['BB.B','4.0000','$102.50','$410.00']]] :
+      [(i%4+1)+'.20','Received 1 dividend.',[['AAA','$'+(i%4+1)+'.20']]];
+    if (fills==='wrong' && i===4) rows[1][3]='$409.00';
+    const body=['Invest Account','PRIVATE: TEST','Date: '+months[m-1]+' '+Number(d)+', '+y,'Total Amount','$'+total,note,
+      ...(rows[0].length===4 ? ['Symbol','shares','Amount/Share','Amount'] : ['Symbol','Amount']),...rows.flat()].map(cell).join('');
+    const back=fills==='stuck' && i===4 ? '' : '<button aria-label="Go Back" onclick="leave()"></button>';
+    cover('/home/invest/activity-detail',back+(fills==='late' ? '<div class="late"></div>' : body));
+    if (fills==='late') setTimeout(()=>{document.querySelector('.late').innerHTML=body},200);
+    // Going back can leave the account panel without its open list.
+    if (['reset','gone'].includes(fills) && i===4 && !window.wasReset) {
+      window.wasReset=true;
+      const back=window.leave;
+      window.leave=()=>{window.leave=back;back();const el=document.querySelector('.panel:last-of-type');
+        el.innerHTML=fills==='gone' ? panels.detail.replace(/<div role="tab".*/,'') : panels.detail};
+    }
+    if (fills==='account') history.replaceState({},'',location.pathname+'?accountNumber=OTHER');
   };
   window.transactions=()=>{
     const panel=document.querySelector('.panel:last-of-type');

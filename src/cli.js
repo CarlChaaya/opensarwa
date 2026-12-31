@@ -3,6 +3,8 @@ import { disableLive, disconnect, doctor, login, review, snapshot, status, verif
 import { tradeAccounts, accounts, demo, demoOperation } from './accounts.js';
 import { clientConfig, installBrowser } from './setup.js';
 import { cash, tradeDetails, details, positions, activities, portfolio, portfolioHistory } from './reads.js';
+import { readFileSync, statSync } from 'node:fs';
+import { reconcileOperation } from './ledger.js';
 import { paperOperations } from './paper.js';
 import { prepare } from './orders.js';
 import { checkTrade, marketReads, tradeOperations } from './execution.js';
@@ -12,7 +14,7 @@ import { Blocked } from './values.js';
 import { z } from 'zod';
 import pkg from '../package.json' with {type:'json'};
 
-const operations = [accounts, details, cash, positions, activities, portfolio, portfolioHistory, prepare];
+const operations = [accounts, details, cash, positions, activities, portfolio, portfolioHistory, prepare, reconcileOperation];
 const help = `OpenSarwa · Sarwa access for people, scripts and agents
 
   opensarwa demo               Try sample accounts without signing in
@@ -78,8 +80,9 @@ For shares use --qty. Market is the default. See opensarwa trade --help for limi
 If a result is uncertain, check Orders in Sarwa before doing anything else.`,
   accounts:'opensarwa accounts list\nopensarwa accounts get --account <account-id>',
   positions:'opensarwa positions list [--account <account-id>]\nVisible holdings and cash, checked against the account balance.',
-  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-1000>] [--history]\nRecent visible activity. Add --history to scroll back through older Invest and Trade activity, as far as --from if given.',
+  activities:'opensarwa activities list [--account <account-id>] [--from <date>] [--to <date>] [--limit <1-1000>] [--history] [--fills]\nRecent visible activity. Add --history to scroll back through older Invest and Trade activity, as far as --from if given.\nAdd --fills with an Invest --account to open each purchase, sale and dividend for its funds, shares and prices.',
   orders:'opensarwa orders prepare --symbol <ticker> --side buy|sell --type market|limit --qty <shares> [--limit-price <USD>]\nDraft only. See opensarwa trade --help for supervised orders.',
+  reconcile:'opensarwa reconcile <file.json> [--format json|table]\nCheck statements or saved activity on this computer. Compares opening cash, movements and closing cash, and shows purchase cost where the records prove it.\nNothing is sent or saved. See --schema for the file format.',
   browser:'opensarwa browser install [--dry-run]\nSign-in installs Chromium automatically if needed.',
   verify:'opensarwa verify --saved\nCheck the saved login. Plain verify uses a one-time sign-in.',
   review:'opensarwa review [--trade]\nOpen a private browser with normal account rights.',
@@ -99,12 +102,20 @@ function parseOptions(op, args) {
     if (!/^--[a-z]+(-[a-z]+)*$/.test(flag)) throw new Blocked('invalid_command');
     const key = flag.slice(2).replaceAll('-','_');
     if (!Object.hasOwn(op.params.shape,key) || Object.hasOwn(input,key)) throw new Blocked('invalid_command');
-    if (['refresh','history'].includes(key)) { input[key] = true; continue; }
+    if (['refresh','history','fills'].includes(key)) { input[key] = true; continue; }
     const value = args[++i];
     if (!value || value.startsWith('--')) throw new Blocked('invalid_command');
     input[key] = ['limit','activity_limit'].includes(key) && /^\d{1,4}$/.test(value) ? Number(value) : value;
   }
   return input;
+}
+
+function statementFile(args) {
+  try {
+    const [path] = args;
+    if (args.length !== 1 || path.startsWith('-') || !statSync(path).isFile() || statSync(path).size > 10e6) throw new Error();
+    return JSON.parse(readFileSync(path,'utf8'));
+  } catch { throw new Blocked('invalid_file'); }
 }
 
 function usage(op,paper) {
@@ -129,7 +140,7 @@ async function dispatch(args) {
   const paper = args[0] === 'paper';
   if (paper) args = args.slice(1);
   const commands = paper ? paperOperations() : ['trade','live'].includes(args[0]) ? tradeOperations(args[0]) : operations;
-  const count = !paper && ['cash','portfolio'].includes(args[0]) && args[1]!=='history' ? 1 : 2;
+  const count = !paper && ['cash','portfolio','reconcile'].includes(args[0]) && args[1]!=='history' ? 1 : 2;
   const op = args.length >= count && commands.find(o => o.command === args.slice(0,count).join(' '));
   if (op) {
     let flags=args.slice(count);
@@ -141,7 +152,7 @@ async function dispatch(args) {
     if (['trade quote','trade history','live history','trade options','live options','trade preview','trade submit','live quote','live preview','live submit'].includes(op.command) && flags[0] && !flags[0].startsWith('-')) {
       flags=['--symbol',flags[0].toUpperCase(),...flags.slice(1)];
     }
-    return op.call(parseOptions(op,flags));
+    return op.call(op === reconcileOperation ? statementFile(flags) : parseOptions(op,flags));
   }
   if (paper) throw new Blocked('invalid_command');
   if (args.length===2 && args[0]==='live' && args[1]==='disable') return disableLive();
@@ -154,7 +165,7 @@ async function dispatch(args) {
     const guided = args[1] === '--guided';
     if (args[0] === 'verify') return verify(guided);
     const result = await login(guided,args[1] === '--renew' || args[1] === '--confirm-permission',args[1]==='--live');
-    const state = result.session === 'verified' ? 'Already connected.' : 'Connected.';
+    const state = result.signed_in ? 'Connected.' : 'Already connected.';
     process.stderr.write(state + ' Check your balances with opensarwa accounts list\n');
     if (result.live) process.stderr.write(liveWarning+'\n');
     return result;
@@ -177,7 +188,7 @@ function serverOptions(args) {
   if (args.length === 2 && args[1] === '--paper') return [paperOperations(),{paper:true}];
   if (args.length === 2 && ['--trade','--live'].includes(args[1])) {
     const mode=args[1]==='--live' ? 'live' : 'guided';
-    return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,portfolioHistory,...tradeOperations(mode)],{trade:mode,includeSnapshot:false}];
+    return [[tradeAccounts,tradeDetails,cash,positions,activities,portfolio,portfolioHistory,reconcileOperation,...tradeOperations(mode)],{trade:mode,includeSnapshot:false}];
   }
   if (args.length === 3 && args[1] === '--tools') {
     const names = new Set(args[2].split(','));
@@ -206,7 +217,7 @@ async function main(args) {
   }
   const formatted = args.at(-2) === '--format';
   if (formatted && (!['json','table'].includes(args.at(-1)) || args[0] === 'config' ||
-      (args.at(-1) === 'table' && !['accounts','cash','portfolio','positions','activities','orders','trade','live','demo','paper'].includes(args[0])))) {
+      (args.at(-1) === 'table' && !['accounts','cash','portfolio','positions','activities','orders','trade','live','demo','paper','reconcile'].includes(args[0])))) {
     throw new Blocked('invalid_command');
   }
   const result = await dispatch(formatted ? args.slice(0,-2) : args);
@@ -230,9 +241,9 @@ if (result?.status === 'blocked') {
   process.exitCode = 1;
   // Setup and syntax failures keep their flat fields. Every failure also has
   // the error object used by operations, so callers can always read error.reason.
-  result.error ??= {reason:result.reason,message:result.message};
+  result.error ??= {reason:result.reason,message:result.message,...(result.stage && {stage:result.stage})};
 }
 if (result?.status === 'blocked' && process.stdout.isTTY && args.at(-2) !== '--format') {
   const {reason,message,fields} = result.error;
-  console.error(message + ' (' + reason + ')' + (fields ? '\nCheck: --' + fields.join(', --').replaceAll('_','-') : ''));
+  console.error(message + ' (' + reason + ')' + (fields ? '\nCheck: --' + fields.join(', --').replaceAll('_','-') : '').replaceAll('--accounts[','accounts['));
 } else if (result !== undefined) console.log(typeof result === 'string' ? result : JSON.stringify(result));

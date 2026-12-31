@@ -4,27 +4,37 @@ import { decimal, id, input, money, operation, valuationTime, visibility } from 
 import { issueReasons, issueStages } from './portfolio.js';
 import { portfolioPeriods } from './chart.js';
 import { positionCheck, readAccounts } from './session.js';
-import { comparePositions, visibleCashTotal } from './values.js';
+import { comparePositions, impliedEntry, visibleCashTotal } from './values.js';
 
 const source = z.enum(['home','dashboard','invest','trade']);
 const fields = ['cash','unsettled_cash','net_deposits','invested_value','buying_power','available_to_withdraw','fees','earnings'];
 const financial = Object.fromEntries(fields.map(name => [name,money.nullable()]));
 const detailFields = [...fields,'return_percent','risk_out_of_seven'];
 const coverage = account.shape.coverage.extend(Object.fromEntries(detailFields.map(name => [name,visibility])));
-const instrument = z.string().regex(/^[A-Z][A-Z0-9.-]{0,9}$/);
+export const instrument = z.string().regex(/^[A-Z][A-Z0-9.-]{0,9}$/);
 const position = z.strictObject({
   symbol:instrument, quantity:decimal, market_value:money, current_price:money.optional(),
-  weight_percent:decimal.optional(), performance_percent:decimal.optional()
+  weight_percent:decimal.optional(), performance_percent:decimal.optional(),
+  displayed_return:z.strictObject({amount:money,percent:decimal,
+    period:z.enum(['all','1d','unknown']).describe('The selected tab. Only "all" covers the time held.')}).optional(),
+  implied_entry_value:z.strictObject({amount:money,plus_or_minus:money,source:z.literal('market_value_minus_all_return')}).optional()
+    .describe('Derived from rounded figures. Not the purchase cost, which can include fees and several lots.')
 });
 
+export const displayedDate = z.union([z.iso.date(),z.iso.datetime({offset:true})]);
+export const activityKinds = ['Buy','Sell','Deposit','Withdrawal','Dividend','Tax','Fee','Transfer','Interest',
+  'Reward','Funds invested','Management fee'];
+export const activityStatuses = ['unknown','Pending','Processing','Partially filled','Filled','Posted','Settled',
+  'Completed','Cancelled','Rejected','Failed'];
+export const fills = z.array(z.strictObject({symbol:instrument,quantity:decimal.optional(),price:money.optional(),amount:money}))
+  .min(1).max(100).describe('The funds behind an Invest purchase, sale or dividend. They add up to its amount, so never add them to it.');
 const activity = z.strictObject({
-  date:z.union([z.iso.date(),z.iso.datetime({offset:true})]),
+  date:displayedDate,
   time:z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
-  kind:z.enum(['Buy','Sell','Deposit','Withdrawal','Dividend','Tax','Fee','Transfer','Interest',
-    'Reward','Funds invested','Management fee']),
-  status:z.enum(['unknown','Pending','Processing','Partially filled','Filled','Posted','Settled',
-    'Completed','Cancelled','Rejected','Failed']),
+  kind:z.enum(activityKinds),
+  status:z.enum(activityStatuses),
   amount:money, symbol:instrument.optional(), quantity:decimal.optional(), price:money.optional(),
+  fills:fills.optional(),
   indistinguishable:z.literal(true).optional()
 });
 const asOf = {id,source,valuation_time:valuationTime};
@@ -63,6 +73,9 @@ export const details=detailOperation(false), tradeDetails=detailOperation(true);
 
 const positionAccount=z.strictObject({
   ...asOf, cash:money.nullable(), balance:money, positions:z.array(position).nullable(),
+  positions_observed_at:z.iso.datetime().optional().describe('When these rows were on screen.'),
+  changed_during_read:z.enum(['prices_only','cash_or_quantities']).optional()
+    .describe('What differed when the holdings had to be read twice.'),
   balance_source:z.enum(['home','trade','trade_components','dashboard']),
   trade_components:z.strictObject({net_deposits:money,total_return:money}).optional()
     .describe('Net deposits plus the dollar total return from Trade. Already included in the calculated balance.'),
@@ -79,7 +92,13 @@ function positionView(a,result) {
     id:a.alias,source:origin(a,result),valuation_time:a.valuation_time,cash:a.cash,balance:a.balance,
     balance_source:a.components ? 'trade_components' : a.homeBalance ? 'trade' : result.inventory.home_balance_reconciled ? 'home' : 'dashboard',
     ...(a.components && {trade_components:a.components}),
-    home_balance:a.homeBalance ?? null,positions:a.positions,positions_reconciled:matched,
+    home_balance:a.homeBalance ?? null,
+    positions:a.positions && a.positions.map(p=>{
+      const implied=impliedEntry(p);
+      return {...p,...(implied && {implied_entry_value:implied})};
+    }),
+    ...(a.positionsObservedAt && {positions_observed_at:a.positionsObservedAt}),
+    ...(a.holdingsChange && {changed_during_read:a.holdingsChange}),positions_reconciled:matched,
     reconciliation:positionCheck(a,matched),balance_difference:difference,
     coverage:{positions:a.coverage.positions,cash:a.coverage.cash},...unread(a)
   };
@@ -118,13 +137,26 @@ const count = z.int().nonnegative();
 const maxRows = 1000;
 const filters = {from:z.iso.date().optional(),to:z.iso.date().optional(),
   limit:z.int().min(1).max(maxRows).optional().describe('Rows per account. Default 50, or 1000 with history.'),
-  history:z.boolean().optional().describe('Scroll back through older Invest and Trade activity, as far as "from" if given. Slower.')};
+  history:z.boolean().optional().describe('Scroll back through older Invest and Trade activity, as far as "from" if given. Slower.'),
+  fills:z.boolean().optional().describe('Open each Invest purchase, sale and dividend for its funds, shares and prices. Needs account. About a second per row.')};
 
 function matchingDates(rows,{from,to}) {
   return rows?.filter(row => {
     const date = row.date.slice(0,10);
     return (!from || date >= from) && (!to || date <= to);
   });
+}
+
+// Rows arrive newest first. The oldest date returned can be cut short, by the
+// limit or by time, so only the dates after it are certain.
+function reach(a, rows, matches, {from,to}) {
+  const dates=(a.activity ?? []).map(row=>row.date.slice(0,10));
+  const ordered=dates.every((date,i)=>!i || date<=dates[i-1]);
+  if (!rows || !ordered || a.activityReport?.unsupported) return {covered_from:null};
+  const last=rows.at(-1)?.date.slice(0,10), cut=matches.length>rows.length;
+  if (a.activityComplete && !cut) return {covered_from:from ?? last ?? null};
+  const next=last && new Date(Date.parse(last)+864e5).toISOString().slice(0,10);
+  return {covered_from:next && (!to || next<=to) ? next : null,...(cut && last!==to && {next_to:last})};
 }
 
 function activityView(a, result, range) {
@@ -137,14 +169,20 @@ function activityView(a, result, range) {
       complete:a.activityComplete ?? false, observed:a.activityReport?.observed ?? accepted,
       accepted, unsupported:a.activityReport?.unsupported ?? (accepted === null ? null : 0),
       ambiguous:a.activity?.filter(row => row.indistinguishable).length ?? null,
-      truncated:matches ? matches.length > limit : null
+      truncated:matches ? matches.length > limit : null,
+      ...(range.fills && a.fills && {fills:a.fills}),
+      ...(range.history && reach(a,matches?.slice(0,limit),matches,range))
     },...unread(a)
   };
 }
 
 const activityCoverage=z.strictObject({
   complete:z.boolean().describe('True only if every row in the requested dates was read and recognized. Needs history.'),observed:count.nullable(),accepted:count.nullable(),unsupported:count.nullable(),
-  ambiguous:count.nullable(),truncated:z.boolean().nullable()
+  ambiguous:count.nullable(),truncated:z.boolean().nullable(),
+  covered_from:z.iso.date().nullable().optional().describe('With history. Every row from this date on is in this result.'),
+  fills:z.strictObject({expected:count,read:count}).optional()
+    .describe('Rows that list funds, and how many could be read. For the rest, ask for their dates with from and to.'),
+  next_to:z.iso.date().optional().describe('Read again with this "to" for the older rows. That date repeats, so replace its rows.')
 });
 const activityRows=z.array(activity).max(maxRows).nullable();
 
@@ -161,16 +199,17 @@ function projectActivity({activity,activity_coverage:coverage},range) {
 
 export const activities = operation({
   dashboard:true, command:'activities list', name:'sarwa_list_activities',
-  params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.'),
-  description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. Only recent rows are read unless history is true. Check coverage.complete before calling a list complete. Preserve indistinguishable rows.',
+  params:input({account:id.optional(),...filters}).refine(f => !f.from || !f.to || f.from <= f.to, 'Invalid date range.')
+    .refine(f => !f.fills || f.account, 'Give the account for fills.'),
+  description:'Filter visible activity by account ID and inclusive displayed dates. Limit applies per account. Only recent rows are read unless history is true. Check coverage.complete before calling a list complete. Preserve indistinguishable rows. For what an Invest purchase bought, set fills.',
   data:z.strictObject({
     retrieved_at:z.iso.datetime(), filters:z.strictObject({...filters,limit:z.int().min(1).max(maxRows)}),
     accounts:z.array(z.strictObject({
       id,source,activity:activityRows,coverage:activityCoverage,issues
     }))
   }),
-  fromPortfolio(portfolio,{account,history,...filters}) {
-    if (history) return;
+  fromPortfolio(portfolio,{account,history,fills,...filters}) {
+    if (history || fills) return;
     filters.limit ??= 50;
     const accounts=[];
     for (const a of portfolioRows(portfolio,account)) {
@@ -180,9 +219,10 @@ export const activities = operation({
     }
     if (accounts.length) return {retrieved_at:portfolio.retrieved_at,filters,accounts};
   },
-  async execute({account,from,to,history,limit = history ? maxRows : 50},read = readAccounts) {
-    const range = {from,to,limit,...(history && {history})};
-    const result = await read('activity',account,history && {history:{since:from}});
+  async execute({account,from,to,history,fills,limit = history ? maxRows : 50},read = readAccounts) {
+    const range = {from,to,limit,...(history && {history}),...(fills && {fills})};
+    const result = await read('activity',account,(history || fills) &&
+      {...(history && {history:{since:from}}),...(fills && {fills:{from,to,limit}})});
     return {retrieved_at:new Date().toISOString(),filters:range,
       accounts:result.accounts.map(a => activityView(a,result,range))};
   }

@@ -1,6 +1,6 @@
 # Reference
 
-[Read the numbers](#read-the-numbers) · [Node.js, JSON and MCP](#nodejs-json-and-mcp) · [Run a server or contribute](#run-a-server-or-contribute)
+[Read the numbers](#read-the-numbers) · [Returns and cost](#returns-and-cost) · [Check statements](#check-statements) · [Node.js, JSON and MCP](#nodejs-json-and-mcp) · [Run a server or contribute](#run-a-server-or-contribute)
 
 ## Read the numbers
 
@@ -40,6 +40,127 @@ The Home total is shown only when the visible balances reconcile. It can include
 
 Invest and Trade have dedicated readers. Save variants and other products may expose only their overview or labeled fields. Recent activity can omit earlier pages or unsupported events. Add `--history` for older Invest and Trade activity. OpenSarwa cannot establish live open orders from those views.
 
+## Returns and cost
+
+Trade holdings carry the return Sarwa shows beside each one.
+
+```json
+{
+  "symbol": "XYZ", "quantity": "10",
+  "market_value": {"amount": "1120.00", "currency": "USD"},
+  "displayed_return": {"amount": {"amount": "120.00", "currency": "USD"}, "percent": "12.00", "period": "all"},
+  "implied_entry_value": {
+    "amount": {"amount": "1000.00", "currency": "USD"},
+    "plus_or_minus": {"amount": "0.01", "currency": "USD"},
+    "source": "market_value_minus_all_return"
+  }
+}
+```
+
+- **`period`** is the tab selected on the page: `all`, `1d` or `unknown`. Never read `1d` or `unknown` as performance since purchase.
+- **`implied_entry_value`** is market value minus the `all` return. It appears only if the percentage agrees. It comes from rounded figures and is not the amount you paid, which can include fees and several purchases. It can also differ from the average price on the asset's page in Sarwa.
+- **`positions_observed_at`** is when the holdings were on screen.
+
+Invest holdings show units, value, weight and a rounded percentage, but not what a fund cost. For that, ask what each purchase bought:
+
+```sh
+opensarwa activities list --account ACCOUNT_ID --history --fills
+```
+
+```json
+{
+  "date": "2026-01-06", "kind": "Funds invested", "amount": {"amount": "960.00", "currency": "USD"}, "status": "unknown",
+  "fills": [
+    {"symbol": "AAA", "quantity": "5.0000", "price": {"amount": "110.00", "currency": "USD"}, "amount": {"amount": "550.00", "currency": "USD"}},
+    {"symbol": "BBB", "quantity": "4.0000", "price": {"amount": "102.50", "currency": "USD"}, "amount": {"amount": "410.00", "currency": "USD"}}
+  ]
+}
+```
+
+- `fills` add up to the row's `amount`. Never count both. Dividends list a symbol and an amount.
+- Each row takes one to two seconds and a read stops after three minutes, purchases and sales first. Allow four minutes per tool call. `coverage.fills` says how many were `expected` and `read`. For the rest, ask again with `--from` and `--to`.
+- Pass the rows to [`reconcile`](#check-statements) to get the cost of each fund.
+
+### What each view can tell you
+
+| | Trade | Invest | With statements |
+| --- | --- | --- | --- |
+| Quantity and value | Yes | Yes | Quantity |
+| Return in dollars | Yes, for the selected tab | No | No |
+| Entry value | Derived from the `all` return | No | No |
+| Purchase cost | No | Yes, from `--history --fills` with `reconcile` | If printed |
+| Purchases and sales per symbol | Yes, with total cost or credit | Yes, with `--fills` | If printed |
+| Commission shown separately | No | No | If printed |
+| Settlement status or transaction number | No | No | If printed |
+| Value over time | Yes | Yes | No |
+| Closed accounts | No | No | Yes |
+
+`capabilities.value_history` and `capabilities.activity_history` say what an account supports. The older `capabilities.history` is always `false`. Closed or archived accounts can't be discovered, so a missing account is never reported as empty.
+
+## Check statements
+
+`reconcile` checks records you already have, such as a statement you typed out or a saved activity list. It runs on your computer without signing in, and saves nothing. It answers two questions: does the cash add up, and what did each holding cost?
+
+```sh
+opensarwa reconcile statement.json --format table
+```
+
+```json
+{
+  "accounts": [{
+    "account": "my-invest", "currency": "USD", "from": "2026-01-01", "to": "2026-01-31",
+    "opening_cash": {"amount": "0", "currency": "USD"},
+    "closing_cash": {"amount": "40.07", "currency": "USD"},
+    "opening_positions": [],
+    "sources": [{
+      "from": "2026-01-01", "to": "2026-01-31", "complete": true,
+      "entries": [
+        {"date": "2026-01-05", "kind": "Deposit", "amount": {"amount": "1000", "currency": "USD"}},
+        {"date": "2026-01-06", "kind": "Funds invested", "amount": {"amount": "960", "currency": "USD"}, "reference": "P1"},
+        {"date": "2026-01-06", "kind": "Buy", "symbol": "AAA", "quantity": "5", "amount": {"amount": "550", "currency": "USD"}, "parent": "P1"},
+        {"date": "2026-01-06", "kind": "Buy", "symbol": "BBB", "quantity": "4", "amount": {"amount": "410", "currency": "USD"}, "parent": "P1"}
+      ]
+    }]
+  }]
+}
+```
+
+This leaves 40.00 USD in cash, so the result is `unexplained` with a `residual` of 0.07 USD. The two fills count once, inside their deployment, and give each fund its cost. Without them, both costs are `null` and `missing` lists `executions`.
+
+**Filling in the file**
+
+- Copy only what a document prints. Use `null` for an opening or closing balance it doesn't show. An empty `opening_positions` list means you held nothing.
+- Rows from `activities list` fit as `entries`, including their `fills`. Copy `complete`, `truncated` and `covered_from` from their `coverage`.
+- Give one item in `accounts` per account and currency, and put all its documents in `sources`. Accounts are never merged.
+- Add `reference` where a document prints a transaction number. For a sale that closed a holding, add `closes_position` or `quantity_after` only if the document says so.
+- Give one cash total per entry: `amount` as displayed, or `net` with its sign. Add `gross`, `commission` and `tax` when printed.
+
+**Reading the result**
+
+| Cash status | Meaning |
+| --- | --- |
+| `matched` | Everything adds up and no dates are missing. |
+| `unexplained` | The dates are covered, but `residual` is left over. |
+| `unverified` | Some dates aren't covered. See `coverage.uncovered`. |
+| `unknown` | A balance or amount is missing. See `missing`. |
+
+- Equal rows in one source are all kept. A row repeated in another source counts once. `merged_without_reference` counts repeats that no transaction number proves.
+- Entries without a status count as settled. `assumed_settled` says how many. Pending entries are in `unsettled`.
+- `cost` covers purchases since the last proven exit, including `fees`. When it is `null`, `reason` says why.
+
+| Reason | What would settle it |
+| --- | --- |
+| `opening_positions` or `opening_cost` | What you held at the start, and its cost |
+| `activity` | A source for the uncovered dates |
+| `executions` | The individual fills of a deployment or sale. Read Invest activity with `--fills` |
+| `disposal_method` | Nothing to add. Part of the holding was sold, and OpenSarwa doesn't choose a method such as FIFO |
+| `exit_unproven` | A document that says the holding was closed. Share counts can be rounded |
+| `order_unclear` | Times for purchases and sales on the same day |
+| `transfer_cost` | The cost of shares moved in or out |
+| `cash_amount`, `amounts_disagree`, `quantity_mismatch` or `reference_conflict` | A correction to the entries |
+
+For the full format, run `opensarwa reconcile --schema`.
+
 ## Check the connection without displaying amounts
 
 After `opensarwa login`, use this to check your saved session. It never opens a sign-in window.
@@ -72,7 +193,7 @@ In JSON output, `checked` means the check ran. Look for `matched` or `matched_af
 Install the same package locally in your project.
 
 ```sh
-npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.23/opensarwa-0.4.0-rc.23.tgz
+npm install --ignore-scripts https://github.com/CarlChaaya/opensarwa/releases/download/v0.4.0-rc.24/opensarwa-0.4.0-rc.24.tgz
 ```
 
 For balances alone, call `listAccounts()`. For a full read, use `getPortfolio()`. Reuse a client for related requests and close it when finished.
@@ -108,6 +229,7 @@ try {
 | `trade quote` | `getQuote({symbol})` | `sarwa_get_quote` |
 | `trade history` | `getPriceHistory({symbol, period})` | `sarwa_get_price_history` |
 | `trade options` | `getOptions({symbol, expiry, type, strike})` | `sarwa_get_options` |
+| `reconcile FILE` | `reconcileStatements({accounts})` | `sarwa_reconcile_statements` |
 | `orders prepare` | `prepareOrder({symbol, side, type, qty, limit_price})` | `sarwa_prepare_order` |
 
 Use `createTradingClient()` or `mcp --trade` for supervised orders. For [direct orders](trading.md#direct-live-trading), choose `createLiveClient()` or `mcp --live` and replace the CLI prefix `trade` with `live`.
@@ -132,13 +254,13 @@ The read MCP server and `createClient()` can keep up to eight validated answers 
 - Use `refresh: true` in Node.js or MCP, or `--refresh` in the CLI, for a new read. A refresh clears all cached answers for the client. Failed refreshes never fall back to a previous result. Unreconciled holdings always trigger another read.
 - During a burst, one browser handles requests in order. Disconnect or a new login can reclaim an idle session. An active operation may return `busy` to a second process.
 
-**Scripts and agents with a shell.** Piped commands print one JSON object. Exit code 1 means `status` is `blocked` or a check was `incomplete`. Every blocked result has `error.reason`, a stable code, and `error.message`, the next step. For `invalid_arguments`, `error.fields` lists the parameters to correct when they can be identified. `opensarwa accounts list --schema` prints a contract without signing in, and every operation supports the same flag.
+**Scripts and agents with a shell.** Piped commands print one JSON object. Exit code 1 means `status` is `blocked` or a check was `incomplete`. Every blocked result has `error.reason`, a stable code, and `error.message`, the next step. Sign-in failures can add `error.stage`, [the step that stopped](troubleshooting.md#how-long-does-a-sign-in-last). After `sign_in_required`, stop and ask the owner to sign in. Retrying cannot help, and reads never open a window. For `invalid_arguments`, `error.fields` lists the parameters to correct when they can be identified. `opensarwa accounts list --schema` prints a contract without signing in, and every operation supports the same flag.
 
 **Parallel calls.** Reads made through one client or MCP server wait for each other. Separate dashboard commands do not, so run them one at a time or use a single `portfolio` read. A real order or cancellation never waits in line. If another request is running it returns `busy` and nothing is sent.
 
 **Cancelled calls.** If an MCP client cancels, times out or disconnects before an order is sent, OpenSarwa does not send it. If the order was already sent, OpenSarwa tries to record the receipt. Check with `sarwa_get_order` and the same `client_order_id` before doing anything else. Allow at least two minutes per tool call in your client, since a slow dashboard can take longer than a typical 60-second limit.
 
-Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs persist within an approval and rotate on reauthorization. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
+Each operation uses versioned, validated JSON with `schema_version`, `status`, `data` and `error`. Use `--schema` for the complete input and output schema, and `--help` for usage. Money uses decimal strings and explicit currency. Account IDs stay the same when you sign in again after expiry. They change after `opensarwa login --renew` or `opensarwa disconnect`. A targeted request still checks the approved inventory. The legacy `snapshot` command and `sarwa_snapshot` tool retain their earlier format.
 
 **How the portfolio balances are checked**
 
@@ -150,6 +272,8 @@ Each operation uses versioned, validated JSON with `schema_version`, `status`, `
 | `trade` | A labeled balance displayed alongside Trade holdings. |
 | `trade_components` | A calculated balance using net deposits plus the **dollar** total return on the Trade screen. OpenSarwa checks net deposits independently against Home. Daily return and percentage return cannot substitute for the dollar total. |
 
+If the holdings had to be read twice, `changed_during_read` says what differed: `prices_only` or `cash_or_quantities`.
+
 When Trade supplies the comparison figure, `home_balance` preserves the Home value. If the overview and holdings disagree, the reader can recheck Home once and refresh the Trade panel when the balance moves. A remaining discrepancy is marked `mismatch` or `balance_changed`.
 
 `balance_difference` is the comparison figure minus cash and visible holdings. A positive value means the components fall short. A negative value means they exceed the balance. Never add the difference to cash or infer missing assets. A null difference indicates insufficient evidence.
@@ -159,7 +283,8 @@ Activity dates are inclusive as displayed, with no assumed timezone. Use `--from
 **Older activity.** Add `--history`, or `history: true` in Node.js or MCP, to scroll back through Sarwa's Invest and Trade lists. Add `--from` to stop at a date, which is faster. A long list can take a minute or more, so allow at least four minutes per tool call.
 
 - `coverage.complete` is `true` only if every row back to `--from`, or to Sarwa's own end-of-list note, was read and recognized. If time runs out, you get the newest rows with `complete: false`.
-- `coverage.truncated` is separate. It means more rows matched than `--limit` allows. Narrow the dates to see the rest.
+- `coverage.truncated` is separate. It means more rows matched than `--limit` allows. Read again with `--to` set to `coverage.next_to` for the older rows. That date appears in both results, so replace its rows. If `next_to` is absent, use a higher limit.
+- `coverage.covered_from` is the first date from which every row is there. Anything earlier is uncovered. `null` means no date is certain.
 - OpenSarwa checks that rows it already read stay the same while older ones load. If they change, activity is `null` with an entry in `issues`. Try again.
 - A negative `Dividend` in Trade is one Sarwa took back.
 
@@ -187,4 +312,4 @@ npm pack --ignore-scripts --offline
 
 The benchmark measures the CLI, fresh MCP portfolio reads and cached answers on synthetic pages. It checks the number of Home visits. Actual website response times depend on Sarwa and the connection.
 
-The last command creates `opensarwa-0.4.0-rc.23.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.
+The last command creates `opensarwa-0.4.0-rc.24.tgz` locally. Use `node src/cli.js` in place of `opensarwa` when working from source. The [contributing guide](https://github.com/CarlChaaya/opensarwa/blob/main/CONTRIBUTING.md) explains how to write tests and propose changes.

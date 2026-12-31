@@ -38,7 +38,52 @@ const kinds = {
   'Assets sold': 'Sell',
   'Rewards/refunds received': 'Reward'
 };
+// The rows that open a list of funds, by the note in their own panel.
+export const breakdowns = { 'Funds invested':'Bought',Sell:'Sold',Dividend:'Received' };
+export const rowLabel = kind => Object.keys(kinds).find(name => kinds[name] === kind);
 const event = new RegExp('^(' + Object.keys(kinds).join('|') + ') ([+-]?) *\\$ *([\\d,.]+)(?: |$)');
+
+const calendar = (month, day, year) => {
+  const m = months.indexOf(month) + 1;
+  return m ? year + '-' + String(m).padStart(2,'0') + '-' + day.padStart(2,'0') : null;
+};
+
+// Read the panel behind one row. Its date, total and count must match the row,
+// each amount must follow from its shares and price, and together they must
+// make up the total exactly. Otherwise nothing from the panel is used.
+export function investFills(text, row) {
+  const head = /^Date: ([A-Z][a-z]{2}) (\d{1,2}) ?, (\d{4}) Total Amount [+-]?\$ ?([\d,.]+) (Bought|Sold|Received) (\d+) (?:\6 )?(assets?|dividends?)\. (Symbol shares Amount\/Share Amount|Symbol Amount) /i
+    .exec(text ?? '');
+  if (!head) return null;
+  const [line,month,day,year,total,verb,count,noun,columns] = head, priced = columns.includes('/');
+  if (calendar(month,day,year) !== row.date || decimal(total) !== row.amount.amount.replace('-','') ||
+      verb !== breakdowns[row.kind] || (row.kind === 'Dividend') !== /^dividend/i.test(noun) || (row.kind === 'Dividend') === priced) return null;
+  const symbol = '([A-Z]{1,6}(?:[.-][A-Z]{1,2})?)', sum = '\\$ ?([\\d,.]+)';
+  const fill = new RegExp('^' + symbol + (priced ? ' ([\\d,.]+) ' + sum : '') + ' ' + sum + '(?: |$)');
+  const fills = [];
+  let rest = text.slice(line.length).trim();
+  while (rest) {
+    const match = fill.exec(rest);
+    if (!match) return null;
+    const values = match.slice(2).map(decimal), [amount,price,quantity] = [...values].reverse();
+    if (values.includes(null) || !/^\d+\.\d{2}$/.test(amount)) return null;
+    if (priced && !agrees(quantity,price,amount)) return null;
+    fills.push({ symbol:match[1],...(priced && { quantity,price:usd(price) }),amount:usd(amount) });
+    rest = rest.slice(match[0].length);
+  }
+  const cents = amount => BigInt(amount.replace('.',''));
+  const whole = decimal(total);
+  // A fund bought in parts has several lines. The count can be of either.
+  return [fills.length,new Set(fills.map(f => f.symbol)).size].includes(Number(count)) && /^\d+\.\d{2}$/.test(whole) &&
+    fills.reduce((left,f) => left - cents(f.amount.amount),cents(whole)) === 0n ? fills : null;
+}
+
+// Each displayed figure can be off by half of its last digit.
+function agrees(quantity, price, amount) {
+  const half = n => 0.5*10**-(n.split('.')[1]?.length ?? 0);
+  const [q,p,a] = [quantity,price,amount].map(Number);
+  return q > 0 && Math.abs(q*p - a) <= half(quantity)*p + half(price)*q + half(amount) + 1e-6*a;
+}
 
 // Split a list into one text per date heading.
 export const dateGroups = list => list.replaceAll('−','-').split(/ (?=[A-Z][a-z]{2} \d{1,2} *, \d{4} )/);
@@ -72,9 +117,8 @@ export function investActivity(tokens) {
   while (rest) {
     const stamp = /^([A-Z][a-z]{2}) (\d{1,2}) *, (\d{4}) /.exec(rest);
     if (stamp) {
-      const month = months.indexOf(stamp[1]) + 1;
-      if (!month || awaitingRow) return null;
-      date = stamp[3] + '-' + String(month).padStart(2, '0') + '-' + stamp[2].padStart(2, '0');
+      date = calendar(...stamp.slice(1));
+      if (!date || awaitingRow) return null;
       if (!Number.isFinite(Date.parse(date)) || !new Date(date).toISOString().startsWith(date)) return null;
       rest = rest.slice(stamp[0].length);
       awaitingRow = true;

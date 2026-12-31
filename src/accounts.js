@@ -10,7 +10,9 @@ export const account = z.strictObject({
   ownership:z.enum(['Individual','Joint','Corporate','unknown']),
   balance:money, valuation_time:valuationTime,
   capabilities:z.strictObject({
-    positions:access, activity:access, orders:z.boolean(), history:z.literal(false), trading:z.boolean()
+    positions:access, activity:access, orders:z.boolean(), trading:z.boolean(),
+    history:z.literal(false).describe('Always false. Use value_history and activity_history.'),
+    value_history:access, activity_history:access
   }),
   coverage:z.strictObject({balance:z.literal('visible'), ownership:visibility, valuation_time:visibility})
 });
@@ -34,16 +36,19 @@ function routeAllowed(a,result) {
 }
 
 export function accountView(a,result,supervised=false) {
+  const single=(result.tradeCount ?? result.accounts.filter(row=>row.product==='Trade').length)===1;
   const enabled=supervised && a.product==='Trade' && routeAllowed(a,result);
 
   const save = a.product.startsWith('Save');
   const route = !result.inventory.home_balance_reconciled ? 'embedded_only' :
     ['Trade','Invest'].includes(a.product) ? 'detail_view' : 'unverified';
+  const past = route==='detail_view' && (a.product==='Invest' || single) ? route : 'unverified';
   return {
     id:a.alias, type:save ? 'save' : a.product.toLowerCase(),
     variant:save && a.product !== 'Save' ? a.product : null,
     ownership:a.ownership, balance:a.balance, valuation_time:a.valuation_time,
-    capabilities:{positions:route,activity:route,orders:enabled,history:false,trading:enabled},
+    capabilities:{positions:route,activity:route,orders:enabled,history:false,trading:enabled,
+      value_history:past,activity_history:past},
     coverage:{balance:'visible', ownership:a.coverage.ownership, valuation_time:a.coverage.valuation_time}
   };
 }

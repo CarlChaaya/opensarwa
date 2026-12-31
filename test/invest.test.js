@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { investActivity, investPositions } from '../src/invest.js';
+import { investActivity, investFills, investPositions } from '../src/invest.js';
 
 const usd = amount => ({ amount, currency: 'USD' });
 const asset = ['XYZ', 'Developed Markets Stocks', '19.20%', 'Units 123.45', 'Market Value $1,234.56', 'Performance +3.45%'];
@@ -68,4 +68,26 @@ test('malformed dates, unmatched amounts and unknown events cannot inherit an ea
     [date, 'Dividends received -$2.20'], [date, 'Sarwa management fee $1.25'],
     [date, 'Deposits received $1,02.00'], [date, dividend, '$2.20'], [date, dividend, null]
   ]) assert.equal(investActivity(tokens), null);
+});
+
+test('a breakdown is accepted only if its date, total, count and prices all agree', () => {
+  const row = { date:'2026-02-03',kind:'Funds invested',amount:{ amount:'960.00',currency:'USD' } };
+  const page = 'Date: Feb 3, 2026 Total Amount $960.00 Bought 2 assets. Symbol shares Amount/Share Amount ' +
+    'AAA 5.0000 $110.00 $550.00 BB.B 4 $102.50 $410.00';
+  const usd = amount => ({ amount,currency:'USD' });
+  assert.deepEqual(investFills(page,row),[{ symbol:'AAA',quantity:'5.0000',price:usd('110.00'),amount:usd('550.00') },
+    { symbol:'BB.B',quantity:'4',price:usd('102.50'),amount:usd('410.00') }]);
+  // Seen on 31 December 2026: one fund bought in two parts, and an odd singular.
+  const parts = page.replace('BB.B','AAA');
+  for (const text of [parts,parts.replace('2 assets','1 asset'),parts.replace('2 assets','1 1 asset')]) {
+    assert.deepEqual(investFills(text,row).map(f => f.symbol),['AAA','AAA']);
+  }
+  const sold = page.replace('Bought','Sold');
+  assert.equal(investFills(sold,{ ...row,kind:'Sell' }).length,2);
+  const dividend = { date:'2026-02-03',kind:'Dividend',amount:usd('1,002.20'.replace(',','')) };
+  assert.deepEqual(investFills('Date: Feb 3, 2026 Total Amount $1,002.20 Received 2 dividends. Symbol Amount AAA $1,000.00 BBB $2.20',dividend),
+    [{ symbol:'AAA',amount:usd('1000.00') },{ symbol:'BBB',amount:usd('2.20') }]);
+  for (const wrong of [page.replace('Feb 3','Feb 4'),page.replace('$960.00','$961.00'),page.replace('2 assets','3 assets'),
+    page.replace('$550.00','$549.00'),page.replace('$110.00','$120.00'),sold,page + ' PRIVATE 1',page.replace('2 assets','1 2 assets'),
+    page.replace('Amount/Share','Fee'),'',undefined]) assert.equal(investFills(wrong,row),null,wrong);
 });

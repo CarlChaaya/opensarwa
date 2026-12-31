@@ -30,6 +30,17 @@ if (process.env.TEST_TICKET) {
   };
   syncBuiltinESMExports();
 }
+// Guided sign-in on a Mac. The dialogs answer themselves; nothing is shown.
+if (process.env.TEST_GUIDED) {
+  const spawn = childProcess.spawn;
+  childProcess.spawn = (file,args,opts) => {
+    if (file !== '/usr/bin/swift') return spawn(file,args,opts);
+    assert.ok(['review','approve'].includes(args[1]));
+    const code = process.env.TEST_GUIDED === 'decline' && args[1] === 'approve' ? 2 : 0;
+    return spawn(process.execPath,['-e','process.stdin.resume();process.exitCode='+code],opts);
+  };
+  syncBuiltinESMExports();
+}
 // Simulate first use without invoking an installer or changing the real browser cache.
 if (process.env.TEST_INSTALL) {
   const installed = chromium.executablePath.bind(chromium);
@@ -68,6 +79,8 @@ chromium.launch = async options => {
   return browser;
 };
 const launch = chromium.launchPersistentContext.bind(chromium);
+// A new sign-in is opened once more to prove it was saved. Logs count reads.
+let proving = false;
 chromium.launchPersistentContext = async (profile, options) => {
   if (process.argv[2] === 'verify') {
     assert.equal(process.argv[3],'--saved');
@@ -80,7 +93,8 @@ chromium.launchPersistentContext = async (profile, options) => {
     await new Promise(resolve => setTimeout(resolve, 12_000));
   }
   const context = await launch(profile, {
-    headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false
+    headless: true, offline: true, serviceWorkers: 'block', acceptDownloads: false,
+    handleSIGINT:options.handleSIGINT, handleSIGTERM:options.handleSIGTERM, handleSIGHUP:options.handleSIGHUP
   });
   if (process.env.TEST_SLOW_CLOSE && options.headless) {
     const close = context.close.bind(context);
@@ -99,7 +113,9 @@ chromium.launchPersistentContext = async (profile, options) => {
       schedule(() => reject(new Error('PRIVATE browser diagnostic')),800);
     });
   }
-  return fixture(context,options);
+  const result = await fixture(context,options);
+  if (!options.headless && process.argv[2] === 'login') proving = true;
+  return result;
 };
 
 async function fixture(context,options) {
@@ -112,6 +128,14 @@ async function fixture(context,options) {
       return evaluate(fn,args);
     };
   }
+  if (process.env.TEST_GUIDED && !options.headless) {
+    // Shorten only the ten-minute wait for the owner.
+    const [page] = context.pages();
+    const wait = page.waitForURL.bind(page);
+    page.waitForURL = (match,settings) => wait(match,{...settings,timeout:settings.timeout === 600_000 ? 900 : settings.timeout});
+    if (process.env.TEST_GUIDED === 'close') page.once('load',() => void page.close());
+  }
+  let homes = 0;
   const review = process.argv[2] === 'review';
   if (process.env.TEST_INLINE_EDIT && options.headless) {
     const [page]=context.pages();
@@ -176,7 +200,7 @@ async function fixture(context,options) {
       return wait(fn,args,settings);
     };
   }
-  if ((options.headless || review) && process.env.TEST_LOG) {
+  if ((options.headless || review) && process.env.TEST_LOG && !proving) {
     context.on('request', request => appendFileSync(process.env.TEST_LOG, new URL(request.url()).pathname + '\n'));
     await context.exposeBinding('unexpectedClick', () => appendFileSync(process.env.TEST_LOG, 'click\n'));
     await context.addInitScript(() => addEventListener('click', () => window.unexpectedClick(), true));
@@ -184,7 +208,7 @@ async function fixture(context,options) {
   if (process.env.TEST_NO_DETAILS) await context.addInitScript(() => {
     Object.defineProperty(HTMLTableElement.prototype, 'rows', {get(){throw Error('PRIVATE table read');}});
   });
-  if (process.env.TEST_RENEW && options.headless) {
+  if (process.env.TEST_RENEW && options.headless && !proving) {
     // Only a stored answer proves that the page received its new login.
     await context.exposeBinding('stored',() => appendFileSync(process.env.TEST_RENEW,'stored\n'));
   }
@@ -197,6 +221,7 @@ async function fixture(context,options) {
     }
     if (process.env.TEST_RENEW && url.endsWith('/renew')) {
       // The site replaces the saved login while the page is already usable.
+      appendFileSync(process.env.TEST_RENEW+'-asked','asked');
       setTimeout(() => void route.fulfill({body:'new'}).catch(() => {}),600);
       return;
     }
@@ -214,6 +239,30 @@ async function fixture(context,options) {
     if (process.env.TEST_FONTS && url.endsWith('/reader.js')) return route.fulfill({contentType:'text/javascript',body:'void 0'});
     if (process.env.TEST_LIFETIME && existsSync(join(home,'expire'))) {
       return route.fulfill({status:401,body:'<main>Signed out</main>'});
+    }
+    if (!options.headless && url === loginURL && ['timeout','close','stray'].includes(process.env.TEST_GUIDED)) {
+      return route.fulfill({contentType:'text/html',body:process.env.TEST_GUIDED === 'stray' ?
+        '<script>setTimeout(()=>location.href="https://example.invalid/PRIVATE",400)</script>' : '<h1>Log in</h1>'});
+    }
+    if (process.env.TEST_GUIDED === 'stray' && url.startsWith('https://example.invalid/')) return route.fulfill({contentType:'text/html',body:'PRIVATE'});
+    // A saved session that is not usable once the sign-in window has closed.
+    if (process.env.TEST_UNSAVED && options.headless) return route.fulfill({status:401,body:'<main>Signed out</main>'});
+    if (process.env.TEST_UNSTEADY && options.headless && !existsSync(process.env.TEST_UNSTEADY)) {
+      appendFileSync(process.env.TEST_UNSTEADY,'failed');
+      return route.abort();
+    }
+    // The app reloads itself through Login while it renews a saved session.
+    if (process.env.TEST_BOUNCE && options.headless) {
+      const page = body => route.fulfill({contentType:'text/html',body});
+      if (url === loginURL) {
+        appendFileSync(join(home,'bounces'),'login\n');
+        return page('<h1>Log in</h1>'+(['stuck','expired-once'].includes(process.env.TEST_BOUNCE) ? '' : '<script>setTimeout(()=>location.replace("'+
+          (process.env.TEST_BOUNCE === 'elsewhere' ? '/settings' : '/home?initial=false')+'"),300)</script>'));
+      }
+      if (new URL(url).pathname === '/home' && (++homes === 1 || process.env.TEST_BOUNCE === 'loop') &&
+          !(process.env.TEST_BOUNCE === 'expired-once' && existsSync(join(home,'bounces')))) {
+        return page('<script>location.replace("/login")</script>');
+      }
     }
     if (['cards','overview','combined'].includes(process.env.TEST_PAGE)) {
       const home = '/home?initial=false';
@@ -382,6 +431,10 @@ async function fixture(context,options) {
         if (process.env.TEST_TICKET==='wrong') views['/trade']=orderPage.replaceAll("pair('Symbol','XYZ')","pair('Symbol','OTHER')");
       }
       const timing = process.env.TEST_TIMING;
+      if (process.env.TEST_RETURNS) {
+        const tab=(name,on)=>'<div role="tab" aria-selected="'+on+'">'+name+'</div>', all=process.env.TEST_RETURNS==='all';
+        views['/trade']=views['/trade'].replace(' All 1D</span>','</span>'+tab('All',all)+tab('1D',!all));
+      }
       if (timing?.startsWith('summary-')) {
         const fields={'summary-return':'$2.00 (4.00%)','summary-loss':'-4% (-$2.00)',
           'summary-conflict':'$4.00 (8.00%)','summary-only-percent':'4.00%','summary-other':'$2.00 (4.00%)'};
@@ -444,7 +497,7 @@ async function fixture(context,options) {
         views['/trade/transactions'] = '<main>PRIVATE</main>';
       }
       if (process.env.TEST_PAGE === 'combined') {
-        views['/home'] = (process.env.TEST_INVEST_HISTORY ? investHistory() : investHome).replace('$250.00','$301.00').replace('$25.00','$26.00') +
+        views['/home'] = (process.env.TEST_INVEST_HISTORY ? investHistory({fills:process.env.TEST_INVEST_HISTORY === 'fills'}) : investHome).replace('$250.00','$301.00').replace('$25.00','$26.00') +
           '<button>Sarwa Trade Account Balance Earnings $51.00 2% $1.00</button>';
         const unread={holdings:'<div>US Bonds',activity:'Dividends received'}[process.env.TEST_INVEST_UNREAD];
         if (unread) views['/home'] = views['/home'].replace(unread,unread==='Dividends received'?'PRIVATE':'<div>PRIVATE');
@@ -533,7 +586,7 @@ async function fixture(context,options) {
           views['/trade/transactions']+='<script defer src="/delayed.js"></script>';
         }
       }
-      if (process.env.TEST_RENEW && options.headless) views['/home']+=
+      if (process.env.TEST_RENEW && options.headless && !proving) views['/home']+=
         '<script>fetch("/renew").then(r=>r.text()).then(text=>{localStorage.login=text;window.stored()})</script>';
       views['/login'] = views['/home'] + '<script>history.replaceState(null,"","/home?initial=false")</script>';
       return route.fulfill({ contentType:'text/html', body:views[path],status:Number(process.env.TEST_STATUS ?? 200) });

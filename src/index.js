@@ -1,5 +1,6 @@
 import { tradeAccounts, accounts } from './accounts.js';
 import { cash, tradeDetails, details, positions, activities, portfolio, portfolioHistory } from './reads.js';
+import { reconcileStatements } from './ledger.js';
 import { createReader } from './reader.js';
 import { createTradingClient as orderMethods, marketReads } from './execution.js';
 
@@ -11,6 +12,7 @@ function methods(reader,list=accounts,get=details) {
     getAccount:args => get.call(args,reader),
     listPositions:args => positions.call(args,reader),
     listActivities:args => activities.call(args,reader),
+    reconcileStatements,
     getPortfolioHistory:args => portfolioHistory.call(args,reader),
     ...Object.fromEntries(marketReads.map(op => [op.method,args => op.call(args,reader)]))
   };
@@ -25,6 +27,7 @@ export function createClient() {
   const reader = createReader();
   return {...methods(reader),close:reader.close,[Symbol.asyncDispose]:reader.close};
 }
+export { reconcileStatements } from './ledger.js';
 export { demo } from './accounts.js';
 export { createPaperClient } from './paper.js';
 export { prepareOrder } from './orders.js';

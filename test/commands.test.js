@@ -1256,3 +1256,32 @@ test('Trade activity that does not load is read again for history, and otherwise
     assert.match(table(data),/Could not read/);
   } finally {await command(['disconnect']);}
 });
+
+test('fund details of Invest activity reach the CLI, MCP and the statement check, only when asked for',async()=>{
+  const fixture={TEST_PAGE:'combined',TEST_INVEST_HISTORY:'fills'};
+  await command(['login'],fixture);
+  const client=new Client({name:'fills',version:'1'});
+  try {
+    assert.equal((await command(['activities','list','--fills'],fixture)).error.reason,'invalid_arguments');
+    await client.connect(new StdioClientTransport({command:process.execPath,args:[...prefix,'mcp'],env:{...env,...fixture}}));
+    const call=async(name,args={})=>(await client.callTool({name:'sarwa_'+name,arguments:args})).structuredContent.data;
+    const list=await call('list_accounts'),[invest,trade]=['invest','trade'].map(type=>list.accounts.find(a=>a.type===type).id);
+    const plain=await call('list_activities',{account:invest,limit:5});
+    assert.ok(!plain.accounts[0].activity.some(row=>row.fills) && !('fills' in plain.accounts[0].coverage));
+    const detailed=await call('list_activities',{account:invest,limit:5,fills:true});
+    assert.equal(detailed.freshness.cached,false);
+    const [{activity,coverage}]=detailed.accounts;
+    assert.deepEqual(coverage.fills,{expected:5,read:5});
+    assert.equal(activity[1].fills[1].symbol,'BB.B');
+    assert.match(table(detailed),/AAA 5\.0000 @ 110\.00, BB\.B 4\.0000 @ 102\.50/);
+    assert.match(table(detailed),/Fund details 5 of 5/);
+    const usd=amount=>({amount,currency:'USD'}),period={from:historyDates[1],to:historyDates[1]};
+    const checked=await call('reconcile_statements',{accounts:[{account:invest,currency:'USD',...period,opening_cash:usd('1000'),closing_cash:usd('40'),
+      opening_positions:[],sources:[{...period,complete:true,entries:[activity[1]]}]}]});
+    assert.equal(checked.accounts[0].cash.status,'matched');
+    assert.deepEqual(checked.accounts[0].positions.map(p=>p.cost.amount),['550.00','410.00']);
+    const other=await call('list_activities',{account:trade,fills:true});
+    assert.equal('fills' in other.accounts[0].coverage,false);
+    assert.doesNotMatch(JSON.stringify([detailed,other]),/PRIVATE|TEST|accountNumber/);
+  } finally {await client.close();await command(['disconnect']);}
+});

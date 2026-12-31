@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Blocked, reconcilePositions, tradeEquity } from './values.js';
+import { Blocked, confirmReturns, reconcilePositions, tradeEquity } from './values.js';
 
 const address = 'https://www.sarwa.co/trade';
 
@@ -37,7 +37,7 @@ function holdings({expected, cashOnly,control,includeBalance}) {
     if (text === 'Start Trading' || text === 'Featured Lists' || text.startsWith('The page you are viewing is in relation to services')) { ended = true; break; }
     const button = node.closest('button,[role=button]');
     if (button && parts.at(-1)?.button === button) parts.at(-1).text += ' ' + text;
-    else parts.push({ button, text });
+    else parts.push({ button, text, node });
   }
   if (!ended) return false;
   const decimal = s => /^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(s) && s.length <= 40 ?
@@ -63,6 +63,30 @@ function holdings({expected, cashOnly,control,includeBalance}) {
   if (header.toLowerCase() !== 'all assets equities crypto options name current price position returns all 1d') return false;
   if (cashOnly && cash) return { cash };
   const rows = other.slice(last + 1);
+  // Name the period of the returns only if the page marks one tab as selected.
+  function period() {
+    const [all, day] = other.slice(Math.max(0, last - 1), last + 1);
+    if (all?.text !== 'All' || day?.text !== '1D') return 'unknown';
+    const names = ['aria-selected', 'aria-checked', 'aria-pressed'];
+    const selected = (tab, peer) => {
+      const el = tab.node.closest(names.map(name => '[' + name + ']').join());
+      if (!el || el.contains(peer.node)) return null;
+      const states = names.map(name => el.getAttribute(name)).filter(state => state !== null);
+      return states.every(state => state === 'true') ? true : states.every(state => state === 'false') ? false : 'unclear';
+    };
+    const states = [selected(all, day), selected(day, all)];
+    if (states.includes('unclear')) return 'unknown';
+    return states[0] === true && !states[1] ? 'all' : states[1] === true && !states[0] ? '1d' : 'unknown';
+  }
+  const shown = period();
+  // Null if the two signs disagree or a number is malformed.
+  function displayedReturn([, sign, inner, amount, percentSign, percent]) {
+    if ((sign && inner) || !decimal(amount) || !decimal(percent)) return null;
+    const signs = [sign + inner === '-', percentSign === '-'];
+    const [value, share] = [decimal(amount), decimal(percent)].map((n, i) => (signs[i] && /[1-9]/.test(n) ? '-' : '') + n);
+    if (signs[0] !== signs[1] && /[1-9]/.test(amount) && /[1-9]/.test(percent)) return null;
+    return { amount: usd(value), percent: share, period: shown };
+  }
   if (!rows.length) return false;
 
   // Bound each displayed number by half its last decimal place. Compare
@@ -84,8 +108,9 @@ function holdings({expected, cashOnly,control,includeBalance}) {
   for (const row of rows) {
     if (!row.button || row.text.length > 256) return unknown;
     const line = row.text.replaceAll('−', '-').replace(/\$\s+/g, '$');
-    const returns = /(?:^|\s)[+-]?\s*\$[+-]?[\d,.]+\s*\(\s*[+-]?\s*[\d,.]+\s*%\s*\)(?=\s|$)/;
-    if (!returns.test(line)) return unknown;
+    const returns = /(?:^|\s)([+-]?)\s*\$([+-]?)([\d,.]+)\s*\(\s*([+-]?)\s*([\d,.]+)\s*%\s*\)(?=\s|$)/;
+    const pair = returns.exec(line);
+    if (!pair) return unknown;
     const words = line.replace(returns, ' ').trim().split(/\s+/);
     const symbols = words.filter(s => /^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(s));
     const quantities = words.filter(s => decimal(s));
@@ -98,7 +123,9 @@ function holdings({expected, cashOnly,control,includeBalance}) {
     const [a, b] = amounts;
     const direct = fits(q, a, b), reverse = fits(q, b, a);
     if ((!direct && !reverse) || (direct && reverse && a !== b)) return unknown;
-    positions.push({ symbol, quantity, market_value: usd(direct ? b : a), current_price: usd(direct ? a : b) });
+    const displayed_return = displayedReturn(pair);
+    positions.push({ symbol, quantity, market_value: usd(direct ? b : a), current_price: usd(direct ? a : b),
+      ...(displayed_return && { displayed_return }) });
   }
   // Keep an explicit Trade total distinct from a pair of labelled inputs
   // that can be checked against the Home deposit basis outside the page.
@@ -272,7 +299,7 @@ function checkAddress(page) {
 
 export async function readTrade(page, timeout = 12_000, cashOnly = false, balance, earnings) {
   checkAddress(page);
-  let handle;
+  let handle, observedAt;
   try {
     const args={expected:address,cashOnly,includeBalance:!!balance};
     const matches=view=>{
@@ -287,6 +314,7 @@ export async function readTrade(page, timeout = 12_000, cashOnly = false, balanc
     };
     handle = await page.waitForFunction(holdings, args, { timeout, polling: 250 });
     let result = await handle.jsonValue();
+    observedAt = new Date().toISOString();
     // Cash and rows can render separately. Use one complete observation,
     // never a mixture of values from different renders.
     if (balance && !cashOnly && !result.error && !matches(result)) {
@@ -294,12 +322,24 @@ export async function readTrade(page, timeout = 12_000, cashOnly = false, balanc
         await delay(250);
         checkAddress(page);
         result = await page.evaluate(holdings,args);
+        observedAt = new Date().toISOString();
         if (result.error || (result && matches(result))) break;
       }
       if (!result) return {cash:null,positions:null};
     }
     checkAddress(page);
     if (result.error) throw new Blocked(result.error);
+    // A tab can change before its rows do. Look again and keep the first
+    // figures, but name the period of a return only if both looks agree.
+    if (!cashOnly && result.positions?.some(p => ['all','1d'].includes(p.displayed_return?.period))) {
+      await delay(250);
+      checkAddress(page);
+      const again = await page.evaluate(holdings,args);
+      checkAddress(page);
+      if (again?.error) throw new Blocked(again.error);
+      result.positions = confirmReturns(result.positions,again?.positions);
+    }
+    if (balance) result.observedAt = observedAt;
     return result;
   } catch (error) {
     checkAddress(page);

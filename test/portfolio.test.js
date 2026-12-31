@@ -309,3 +309,49 @@ test('history pieces that contradict each other are rejected', async () => {
     [issue('activity','activity_rows','panel_unsettled')]);
   assert.equal(a.activity,null);
 });
+
+const opened = (a, rows) => readPortfolio(page,a,key,'activity',undefined,undefined,undefined,{},{ limit:1000,...rows });
+const read = a => a.activity.filter(row => row.fills).map(row => row.date);
+
+test('purchases, sales and dividends open one by one across a long list, newest first', async () => {
+  for (const fills of [true,'late']) {
+    const a = await setup(investHistory({ fills,dates:historyDates.slice(0,60) }));
+    const from = fills === 'late' ? historyDates[8] : undefined;
+    assert.deepEqual(await opened(a,{ from }),[]);
+    const rows = a.activity.filter(row => !from || row.date >= from);
+    assert.deepEqual(a.fills,{ expected:rows.length,read:rows.length });
+    assert.deepEqual(read(a),rows.map(row => row.date));
+    assert.deepEqual(a.activity[1].fills.map(f => [f.symbol,f.quantity,f.amount.amount]),[['AAA','5.0000','550.00'],['BB.B','4.0000','410.00']]);
+    assert.equal(a.activity[6].fills[0].price.amount,'120.00');
+    assert.deepEqual(a.activity[0].fills,[{ symbol:'AAA',amount:{ amount:'1.20',currency:'USD' } }]);
+    assert.doesNotMatch(JSON.stringify(a),/PRIVATE|TEST|accountNumber/);
+  }
+});
+
+test('a breakdown that disagrees or cannot be closed never supplies a figure', async () => {
+  const dates = historyDates.slice(0,20);
+  let a = await setup(investHistory({ fills:'wrong',dates }));
+  assert.deepEqual(await opened(a),[]);
+  assert.deepEqual(a.fills,{ expected:20,read:19 });
+  assert.equal(a.activity[4].fills,undefined);
+  a = await setup(investHistory({ fills:'stuck',dates }));
+  assert.deepEqual(await opened(a),[issue('activity','activity_fills','control_missing')]);
+  assert.equal(a.activity.length,20);
+  assert.ok(a.fills.read < a.fills.expected);
+  a = await setup(investHistory({ fills:'account',dates }));
+  await assert.rejects(opened(a),{ message:'inventory_changed' });
+  a = await setup(investHistory({ fills:true,dates }));
+  assert.deepEqual(await opened(a,{ until:performance.now() }),[]);
+  assert.deepEqual(a.fills,{ expected:20,read:0 });
+});
+
+test('a list that closes between two rows is reopened, or named as the reason', async () => {
+  const dates = historyDates.slice(0,20);
+  let a = await setup(investHistory({ fills:'reset',dates }));
+  assert.deepEqual(await opened(a),[]);
+  assert.deepEqual(a.fills,{ expected:20,read:20 });
+  a = await setup(investHistory({ fills:'gone',dates }));
+  assert.deepEqual(await opened(a),[issue('activity','activity_fills','control_missing')]);
+  assert.equal(a.activity.length,20);
+  assert.ok(a.fills.read > 0 && a.fills.read < 20);
+});

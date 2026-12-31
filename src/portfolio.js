@@ -3,10 +3,11 @@ import { Blocked } from './values.js';
 import { historyTime } from './activity.js';
 import { readChart } from './chart.js';
 import { investButton } from './dashboard.js';
-import { dateGroups, investActivity, investHistory, investPositions, joinGroups } from './invest.js';
+import { breakdowns, dateGroups, investActivity, investFills, investHistory, investPositions, joinGroups, rowLabel } from './invest.js';
 
 const detail = '/home/invest/account-detail';
 const portfolio = '/home/invest/portfolio-detail';
+const breakdown = '/home/invest/activity-detail';
 
 // Sarwa has labelled these tabs both ways. Accept only these exact names.
 const tabs = {
@@ -15,7 +16,7 @@ const tabs = {
 };
 
 export const issueStages = ['open_account','account_details','open_holdings','holdings_tab','holdings_rows',
-  'return_to_account','activity_tab','activity_rows'];
+  'return_to_account','activity_tab','activity_rows','activity_fills'];
 export const issueReasons = ['control_missing','control_ambiguous','click_timeout','navigation_timeout',
   'panel_timeout','panel_unsettled','rows_rejected'];
 
@@ -46,7 +47,7 @@ function check(page, path) {
 // A missing section may be skipped only while still on one of these pages.
 function approved(page) {
   const { pathname } = new URL(page.url());
-  check(page, ['/home',detail,portfolio].includes(pathname) ? pathname : detail);
+  check(page, ['/home',detail,portfolio,breakdown].includes(pathname) ? pathname : detail);
 }
 
 // Read only the active panel's fields. Never return an account number or title.
@@ -73,6 +74,8 @@ function fields({mode, path}) {
     const current = /Current positions (?:Current positions )?([A-Z]{1,6}(?:[.-][A-Z]{1,2})? .+?USD Cash \(in USD\) [\d.]+ ?% ?\| ?\$ ?[\d,.]+)(?: |$)/i.exec(text);
     return current && current[1].includes('Market Value') ? { tokens:[current[1]] } : false;
   }
+  // The newest panel is last in the document.
+  if (mode === 'fills') return text.includes(' Date: ') && { tokens:[text.slice(text.lastIndexOf(' Date: ') + 1)] };
   const rows = /Transactions (?:Transactions )?([A-Z][a-z]{2} \d{1,2} *, \d{4} .+)/i.exec(text)?.[1];
   const dated = rows?.match(/^.+\$ ?[\d,.]+/)?.[0];
   return dated ? { tokens:[dated] } : false;
@@ -158,6 +161,109 @@ async function older(page, recent, since, stage) {
   return { rows,complete:ended && performance.now() < end };
 }
 
+// Find one row in the rendered part of the list. If its date is not rendered,
+// scroll one step towards it. Rows are matched by date, label and amount.
+function rowAt({path, date, label, amount, start}) {
+  if (location.origin !== 'https://www.sarwa.co' || location.pathname !== path || location.hash) return null;
+  const visible = e => !e.closest('[hidden],[aria-hidden=true],script,style,svg') &&
+    e.checkVisibility({ opacityProperty:true, visibilityProperty:true }) && e.getClientRects().length;
+  const plain = text => text.replaceAll('−','-').replace(/\s+/g,' ').trim();
+  const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let last, day, list;
+  const dates = [], found = [];
+  while (walker.nextNode()) {
+    const text = plain(walker.currentNode.data), el = walker.currentNode.parentElement;
+    if (!text || !visible(el)) continue;
+    const stamp = /^([A-Z][a-z]{2}) (\d{1,2}) *, (\d{4})$/.exec(text);
+    if (stamp && (day || /^Transactions$/i.test(last))) {
+      day = stamp[3] + '-' + String(months.indexOf(stamp[1]) + 1).padStart(2,'0') + '-' + stamp[2].padStart(2,'0');
+      dates.push({ day,el });
+    } else if (day === date && text === label) {
+      const button = el.closest('button,[role=button]');
+      if (button && !button.closest('form,a') && plain(button.innerText).replace(/[ ,]/g,'') === (label + amount).replaceAll(' ','')) found.push(button);
+    }
+    last = text;
+  }
+  if (!dates.length) return 'closed';
+  if (found.length) return found.length === 1 ? found[0] : null;
+  list = dates[0]?.el;
+  while (list && !(list.scrollHeight > list.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
+  if (!list || dates.some(({ day:shown }) => shown === date)) return null;
+  if (start) { list.scrollTop = 0; return false; }
+  const top = list.getBoundingClientRect().top;
+  const near = dates.filter(({ el }) => Math.abs(el.getBoundingClientRect().top - top) < 3*list.clientHeight);
+  if (near.length) list.scrollTop += (near.some(({ day:shown }) => shown < date) ? -1 : 1)*1.5*list.clientHeight;
+  return false;
+}
+
+// Open each purchase, sale and dividend in range, newest first, and add what
+// its panel lists. Purchases and sales come first if time is short. A row that
+// cannot be matched or verified keeps its total and gets no fills.
+async function openRows(page, account, { from,to,limit,until = Infinity }, same) {
+  const inRange = account.activity.filter(row => (!from || row.date >= from) && (!to || row.date <= to)).slice(0,limit);
+  const wanted = inRange.filter(row => breakdowns[row.kind]);
+  const report = account.fills = { expected:wanted.length,read:0 };
+  const income = row => row.kind === 'Dividend';
+  for (const rows of [wanted.filter(row => !income(row)),wanted.filter(income)]) {
+    let start = true;
+    for (const row of rows) {
+      if (performance.now() >= until) return;
+      if (row.indistinguishable) continue;
+      const target = { path:detail,date:row.date,label:rowLabel(row.kind),amount:'$' + row.amount.amount };
+      let opened = false, missed = 0;
+      for (let step = 0; step < 80 && !opened && performance.now() < until; step++) {
+        const handle = await page.evaluateHandle(rowAt,{ ...target,start });
+        try {
+          same(detail);
+          const button = handle.asElement();
+          if (button) {
+            opened = await button.click({ timeout:3_000 }).then(() => true,error => {
+              if (error.name === 'TimeoutError' || /not attached/i.test(error.message)) return false;
+              throw error;
+            });
+          } else {
+            // The list can be empty for a moment, or close after Go Back.
+            const state = await handle.jsonValue();
+            missed = state === false ? 0 : missed + 1;
+            if (missed === 8 && state !== 'closed') break;
+            if (missed === 8) {
+              await press(page.getByRole('tab', { name:tabs.activity }), 'activity_fills');
+              await page.waitForFunction(fields, { mode:'activity',path:detail }, { timeout:5_000, polling:200 })
+                .then(shown => shown.dispose(),timedOut('activity_fills','panel_timeout'));
+              start = true;
+              missed = 0;
+              continue;
+            }
+          }
+        } finally { await handle.dispose(); }
+        if (!missed) start = false;
+        if (!opened) await delay(150);
+      }
+      if (!opened) continue;
+      await page.waitForURL(url => url.pathname === breakdown, { timeout:5_000, waitUntil:'commit' })
+        .catch(timedOut('activity_fills','navigation_timeout'));
+      same(breakdown);
+      let fills = null;
+      for (const end = performance.now() + 4_000; !fills && performance.now() < end;) {
+        const data = await page.evaluate(fields,{ mode:'fills',path:breakdown });
+        same(breakdown);
+        if (data?.auth) throw new Blocked('sign_in_required');
+        fills = data && investFills(data.tokens[0],row);
+        if (!fills) await delay(100);
+      }
+      await press(page.getByRole('button', { name:'Go Back', exact:true }), 'activity_fills');
+      await page.waitForURL(url => url.pathname === detail, { timeout:4_000, waitUntil:'commit' })
+        .catch(timedOut('activity_fills','navigation_timeout'));
+      same(detail);
+      if (fills) {
+        row.fills = fills;
+        report.read++;
+      }
+    }
+  }
+}
+
 // Sarwa keeps earlier panels mounted underneath the current one. Use the only
 // matching control, or the only one on top. Never choose between two.
 async function press(found, stage) {
@@ -191,7 +297,8 @@ async function press(found, stage) {
 // other intact. Returns what could not be read. A failed identity, sign-in or
 // address check still stops everything. "reopen" loads and verifies Home again.
 // "history" also reads older activity, back to its optional "since" date.
-export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress, reopen, history) {
+// "fills" opens each purchase, sale and dividend for the funds behind it.
+export async function readPortfolio(page, account, key, scope = 'snapshot', accepts, progress, reopen, history, fills) {
   check(page, '/home');
   const issues = [];
   let source;
@@ -209,7 +316,12 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
   }
   // Every panel must belong to the account first opened from the approved card.
   function same(path) {
-    const { search } = check(page, path);
+    const { search,searchParams } = check(page, path);
+    if (path === breakdown) {
+      // This address adds the row's date and type to the account.
+      if (![...source.searchParams].every(([name,value]) => searchParams.get(name) === value)) throw new Blocked('inventory_changed');
+      return;
+    }
     if (!search || (source && search !== source.search)) throw new Blocked('inventory_changed');
   }
   async function open() {
@@ -240,7 +352,7 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
     same(portfolio);
     const positions = investPositions(tokens);
     if (!positions) throw new Unread('holdings_rows','rows_rejected');
-    Object.assign(account, positions);
+    Object.assign(account, positions, scope !== 'snapshot' && { positionsObservedAt:new Date().toISOString() });
   }
   async function goBack() {
     const { pathname } = new URL(page.url());
@@ -272,6 +384,10 @@ export async function readPortfolio(page, account, key, scope = 'snapshot', acce
       same(detail);
       Object.assign(account,{ activity:all,activityComplete:complete });
     } else account.activity = rows;
+    if (fills) {
+      progress?.('Opening Invest purchases, sales and dividends.');
+      await openRows(page,account,fills,same);
+    }
   }
   const opened = await attempt('account', open);
   if (opened && scope !== 'value_history') await attempt('account', stats);

@@ -1,5 +1,8 @@
 import { Blocked } from './values.js';
 
+// Where a sign-in or a saved session stopped.
+export const signInStages = ['sign_in_page','sign_in','account_check','approval','saved_check','saved_session'];
+
 export const explanations = {
   client_closed: 'This client is closed. Create a new OpenSarwa client to continue.',
   browser_install_failed: 'Chromium installation failed. Check the connection, available disk space and Playwright platform support.',
@@ -49,6 +52,7 @@ export const explanations = {
   insufficient_shares: 'The simulated account has insufficient unreserved shares.',
   account_not_found: 'Choose an account ID returned by accounts list under the current approval.',
   invalid_arguments: 'Check the operation parameters with --schema or --help.',
+  invalid_file: 'Give one readable JSON file of up to 10 MB, or see opensarwa reconcile --schema for its format.',
   invalid_result: 'The result did not match its schema. No values were returned.',
   balance_mismatch: 'The visible balances do not match the overall balance. Check the dashboard.',
   cash_changed: 'Trade cash changed between the holdings and cash views. Refresh to verify the balance.',
@@ -61,7 +65,9 @@ export const explanations = {
   busy: 'Another operation is using this local data. This request was not started. Wait for the other one to finish.',
   debug_enabled: 'Disable debug logging before using the browser.',
   unexpected_browser_state: 'The private browser did not start with a single blank tab.',
-  sign_in_required: 'Sign-in or verification is required. Run opensarwa login in a private terminal. On a Mac, an agent can open the window with opensarwa login --guided. The owner signs in and approves.',
+  sign_in_timeout: 'Nobody finished signing in before the window closed. Any earlier sign-in saved on this computer was kept. Ask the owner before opening the window again.',
+  sign_in_not_saved: 'Sign-in worked, but the saved copy could not be opened again, so it was not kept. Any earlier approval is unchanged. Check that Chromium can use the system credential store, then sign in again.',
+  sign_in_required: 'Sign-in or verification is required. Do not retry until the owner has signed in. Run opensarwa login in a private terminal. On a Mac, an agent can open the window with opensarwa login --guided. The owner signs in and approves.',
   unverified_address: 'The displayed address is outside the approved dashboard scope.',
   unverified_layout: 'A supported visible account inventory could not be verified.',
   incomplete_inventory: 'The account inventory is ambiguous or incomplete.',
@@ -76,6 +82,7 @@ export async function run(task) {
   try { return await task(); }
   catch (error) {
     const reason = error instanceof Blocked && Object.hasOwn(explanations, error.message) ? error.message : 'unavailable';
-    return { status: 'blocked', reason, message: explanations[reason] };
+    const stage = reason === error.message && signInStages.includes(error.stage) ? error.stage : undefined;
+    return { status: 'blocked', reason, ...(stage && {stage}), message: explanations[reason] };
   }
 }

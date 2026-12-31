@@ -36,8 +36,10 @@ test('reads only visible Trade holdings, checking rounded prices in either order
   assert.deepEqual(result, {
     cash: usd('1234.00'),
     positions: [
-      { symbol: 'XYZ', quantity: '0.1234', market_value: usd('15.23'), current_price: usd('123.45') },
-      { symbol: 'ABC', quantity: '12', market_value: usd('1234.56'), current_price: usd('102.88') }
+      { symbol: 'XYZ', quantity: '0.1234', market_value: usd('15.23'), current_price: usd('123.45'),
+        displayed_return: { amount: usd('-1.23'), percent: '-7.47', period: 'unknown' } },
+      { symbol: 'ABC', quantity: '12', market_value: usd('1234.56'), current_price: usd('102.88'),
+        displayed_return: { amount: usd('20.05'), percent: '1.65', period: 'unknown' } }
     ]
   });
   assert.equal(await page.locator('[role=button]:visible').count(), 1);
@@ -319,4 +321,54 @@ test('cash breakdown accepts a named dialog and visible button rows but never co
   assert.deepEqual(result.cash,usd('100.00'));
   assert.deepEqual(result.available_to_withdraw,usd('10.00'));
   assert.deepEqual(result.held_for_orders,usd('0.00'));
+});
+
+const tabs = (all, day, attribute = 'aria-selected') => heading
+  .replace('<button>All</button>','<div role="tab"' + (all === null ? '' : ' ' + attribute + '="' + all + '"') + '>All</div>')
+  .replace('<button>1D</button>','<div role="tab"' + (day === null ? '' : ' ' + attribute + '="' + day + '"') + '>1D</div>');
+const periodOf = async (header, rows = row) => (await read(rows,header)).positions[0].displayed_return?.period;
+
+test('Trade returns keep their sign and row, and name a period only from an explicit selection', async () => {
+  await page.goto(address);
+  const { positions } = await read(row + other,tabs(true,false));
+  assert.deepEqual(positions.map(p => [p.symbol,p.displayed_return]),[
+    ['XYZ',{ amount: usd('-1.23'), percent: '-7.47', period: 'all' }],
+    ['ABC',{ amount: usd('20.05'), percent: '1.65', period: 'all' }]]);
+  assert.equal(await periodOf(tabs(false,true)),'1d');
+  assert.equal(await periodOf(tabs(true,null)),'all');
+  assert.equal(await periodOf(tabs(true,false,'aria-checked')),'all');
+  for (const header of [tabs(true,true),tabs(false,false),tabs(null,null),tabs('mixed',false),
+    '<div aria-selected="true">' + heading + '</div>']) assert.equal(await periodOf(header),'unknown');
+});
+
+test('a Trade return with conflicting signs is left out without losing the holding', async () => {
+  for (const pair of ['$1.23 (−7.47%)','-$1.23 (7.47%)','-$-1.23 (−7.47%)','$1,2.3 (7.47%)']) {
+    const { positions } = await read(row.replace('-$1.23 (−7.47%)',pair),tabs(true,false));
+    assert.equal(positions[0].symbol,'XYZ');
+    assert.equal('displayed_return' in positions[0],false,pair);
+  }
+});
+
+test('a Trade period that does not survive a second look is unknown', async () => {
+  // The page changes just before the reader looks again.
+  async function changing(change) {
+    await page.setContent('<main>' + tabs(true,false) + row + '<h3>Start Trading</h3></main>');
+    await page.evaluate(change => {
+      let looks = 0;
+      Object.defineProperty(document,'readyState',{ configurable:true,get() {
+        if (++looks === 2) new Function(change)();
+        return 'complete';
+      } });
+    },change);
+    try { return (await readTrade(page,renderTimeout)).positions[0].displayed_return; }
+    finally { await page.evaluate(() => delete document.readyState); }
+  }
+  const swap = (from,to) => '[...document.querySelectorAll("span")].find(e=>e.textContent==='+JSON.stringify(from)+').textContent='+JSON.stringify(to)+';';
+  assert.equal((await changing('void 0')).period,'all');
+  assert.equal((await changing('document.querySelector("[role=tab]").ariaSelected="false"')).period,'unknown');
+  // Same tab, but the row now shows a return that implies another entry value.
+  assert.equal((await changing(swap('-$1.23 (−7.47%)','$0.10 (0.66%)'))).period,'unknown');
+  // A new price moves value and return together. The entry value stays put.
+  assert.deepEqual(await changing(swap('$15.23','$15.24')+swap('-$1.23 (−7.47%)','-$1.22 (−7.41%)')),
+    { amount: usd('-1.23'), percent: '-7.47', period: 'all' });
 });

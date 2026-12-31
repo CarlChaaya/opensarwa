@@ -1,6 +1,13 @@
 import { createHmac } from 'node:crypto';
 
-export class Blocked extends Error {}
+// The message is a reason code from errors.js. A stage says which sign-in step
+// stopped, never what the page showed.
+export class Blocked extends Error {
+  constructor(reason, stage) {
+    super(reason);
+    if (stage) this.stage = stage;
+  }
+}
 
 function decimal(value) {
   if (!/^-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value)) return null;
@@ -118,6 +125,58 @@ export function comparePositions(account) {
   const magnitude = gap < 0n ? -gap : gap;
   const tolerance = digits.reduce((total,d) => total + 10n ** BigInt(places - d),0n);
   return {matched:2n*magnitude <= tolerance,difference:moneyAtScale(gap)};
+}
+
+// Market value minus an All return is what the open position cost before
+// anything the return leaves out, such as commission. Work with twice the
+// smallest displayed unit, so that each figure can be off by half a unit.
+function entryRange({market_value:value,displayed_return:shown}) {
+  if (!shown || value.currency!==shown.amount.currency) return null;
+  const {units:[total,gain],digits,places}=scaledAmounts([value,shown.amount]);
+  const [slack,gainSlack]=[digits.reduce((sum,d)=>sum+10n**BigInt(places-d),0n),10n**BigInt(places-digits[1])];
+  return {entry:2n*(total-gain),slack,gain:2n*gain,gainSlack,places};
+}
+
+export function impliedEntry(position) {
+  const shown=position.displayed_return, range=shown?.period==='all' && entryRange(position);
+  if (!range || range.entry<=range.slack) return null;
+  // The displayed percentage has to describe the same entry value. Sarwa's
+  // can differ from the dollar figures by one in its last digit.
+  const {entry,slack,gainSlack,places}=range, gain=range.gain<0n ? -range.gain : range.gain;
+  const [whole,part='']=shown.percent.replace('-','').split('.');
+  const percent=2n*BigInt(whole+part), scale=200n*10n**BigInt(part.length);
+  if ((gain-gainSlack)*scale>(percent+2n)*(entry+slack) || (gain+gainSlack)*scale<(percent-2n)*(entry-slack)) return null;
+  const amount=(n,digits)=>{
+    const raw=n.toString().padStart(digits+1,'0');
+    return {amount:raw.slice(0,-digits)+'.'+raw.slice(-digits).replace(/0+$/,'').padEnd(2,'0'),currency:'USD'};
+  };
+  return {amount:amount(entry/2n,places),plus_or_minus:amount(slack*5n,places+1),source:'market_value_minus_all_return'};
+}
+
+// A price change moves value and return together. The entry value they imply
+// stays put, unless the row and the selected tab came from different renders.
+export function confirmReturns(positions,again) {
+  const steady=p=>{
+    const next=again?.find(row=>row.symbol===p.symbol);
+    if (!next || next.quantity!==p.quantity || next.displayed_return?.period!==p.displayed_return.period) return false;
+    if (p.displayed_return.period!=='all') return true;
+    const [a,b]=[entryRange(p),entryRange(next)];
+    if (!a || !b) return false;
+    // Compare both at one scale.
+    const places=Math.max(a.places,b.places), at=(n,range)=>n*10n**BigInt(places-range.places);
+    const gap=at(a.entry,a)-at(b.entry,b);
+    return (gap<0n ? -gap : gap)<=at(a.slack,a)+at(b.slack,b);
+  };
+  return positions.map(p=>p.displayed_return && !steady(p) ?
+    {...p,displayed_return:{...p.displayed_return,period:'unknown'}} : p);
+}
+
+// Tell a new price apart from new cash or shares between two readings.
+export function holdingsChange(before,after) {
+  if (!before.cash || !after.cash || !before.positions || !after.positions) return;
+  const plain=s=>s.includes('.') ? s.replace(/\.?0+$/,'') : s;
+  const view=a=>JSON.stringify([a.cash.currency,plain(a.cash.amount),...a.positions.map(p=>p.symbol+' '+plain(p.quantity)).sort()]);
+  return view(before)===view(after) ? 'prices_only' : 'cash_or_quantities';
 }
 
 // Preserve the original snapshot's USD-only contract.

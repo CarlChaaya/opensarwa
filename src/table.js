@@ -25,6 +25,39 @@ function details(item,empty) {
   return grid(lines);
 }
 
+// Nested figures become one readable cell each.
+function holdings(rows) {
+  return records(rows?.map(({displayed_return:shown,implied_entry_value:entry,...row})=>{
+    const names={all:'All return','1d':'1D return'};
+    return {...row,...(shown && {displayed_return:display(shown.amount)+' ('+shown.percent+'%) '+(names[shown.period] ?? 'unknown period')}),
+      ...(entry && {implied_entry_value:display(entry.amount)+' ± '+entry.plus_or_minus.amount})};
+  }));
+}
+
+function events(rows) {
+  if (!rows?.some(row => row.fills)) return records(rows);
+  return records(rows.map(({fills,...row}) => ({...row,funds:(fills ?? [])
+    .map(f => f.symbol+(f.quantity ? ' '+f.quantity+' @ '+f.price.amount : ' '+f.amount.amount)).join(', ')})));
+}
+
+function statements(data) {
+  const lines=[];
+  for (const a of data.accounts) {
+    const {cash,coverage:c}=a;
+    lines.push(a.account+' · '+a.currency+' · '+a.period.from+' to '+a.period.to,
+      'Cash  '+label(cash.status)+' · Opening '+display(cash.opening)+' · Expected '+display(cash.expected)+
+      ' · Closing '+display(cash.closing)+' · Difference '+display(cash.residual),
+      grid(Object.entries(cash.movements).map(([name,v])=>[label(name),display(v)])));
+    if (a.positions.length) lines.push(records(a.positions.map(({reason,...p})=>({...p,reason:reason ? codes(reason) : ''}))));
+    if (c.merged_without_reference || c.indistinguishable) lines.push('Equal entries kept '+c.indistinguishable+
+      ' · Treated as repeats without a reference '+c.merged_without_reference);
+    for (const m of a.missing) lines.push('Missing  '+[codes(m.code),m.symbol,m.reference,m.amount && display(m.amount),
+      [...new Set([m.from,m.to])].filter(Boolean).join(' to ')].filter(Boolean).join(' · '));
+    lines.push('');
+  }
+  return [...lines,'Checked from the records you provided. No account was opened.'].join('\n');
+}
+
 const codes = s => s.replaceAll('_',' ');
 function unreadNotes(a) {
   const names = {account:'account details',positions:'holdings and cash',activity:'activity'};
@@ -50,6 +83,7 @@ function missingLimits(a) {
 const checkLimits='Trade limits unavailable. Open Total Cash in Sarwa Trade for buying power and withdrawals.';
 
 export function table(data) {
+  if (data.source==='statements') return statements(data);
   if (data.points) {
     const rows=data.points.map(({date,time,...values})=>({date:[date,time].filter(Boolean).join(' '),...values}));
     return (data.symbol ? data.symbol+' price' : label(data.source)+' account value')+' · '+data.period.toUpperCase()+'\n'+records(rows)+
@@ -109,7 +143,7 @@ export function table(data) {
         'Equity buying power '+display(a.equities_buying_power)+' · Withdrawable '+display(a.available_to_withdraw)+' · Held '+display(a.held_for_orders));
       lines.push('Holdings · '+a.reconciliation.replaceAll('_',' '),...reconciliationNotes(a));
       if (a.positions_reconciled===null) lines.push('Breakdown unverified. Do not add holdings to cash.');
-      lines.push(records(a.positions),...unreadNotes(a));
+      lines.push(holdings(a.positions),...unreadNotes(a));
       if (a.activity_coverage) {
         lines.push('Recent activity · Incomplete history',records(a.activity));
         const c=a.activity_coverage;
@@ -159,12 +193,13 @@ export function table(data) {
         lines.push(...reconciliationNotes(a));
         lines.push('Cash ' + display(a.cash) + ' · Balance ' + display(a.balance) +
           ' · Reconciled ' + display(a.positions_reconciled) + ' · Valuation ' + display(a.valuation_time));
-        lines.push(records(a.positions));
+        lines.push(holdings(a.positions));
       } else {
-        lines.push(records(a.activity));
+        lines.push(events(a.activity));
         const c = a.coverage;
         lines.push((c.complete ? 'Complete for these dates' : 'Incomplete history') + ' · Unsupported ' + display(c.unsupported) +
-          ' · Ambiguous ' + display(c.ambiguous) + (c.truncated ? ' · Limit reached' : ''));
+          ' · Ambiguous ' + display(c.ambiguous) + (c.truncated ? ' · Limit reached' : '')+(c.fills ? ' · Fund details '+c.fills.read+' of '+c.fills.expected : '')+
+          (c.next_to ? ' · Continue with --to '+c.next_to : ''));
       }
       lines.push(...unreadNotes(a));
     }

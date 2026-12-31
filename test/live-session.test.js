@@ -43,7 +43,7 @@ test('live login requires a private terminal and a distinct explicit decision fo
   assert.equal((await run(enable,'YES')).result.reason,'approval_cancelled');
   assert.equal((await run(replay)).result.reason,'live_access_required');
   const {result,prompt}=await run(enable,'LIVE');
-  assert.deepEqual(result,{status:'configured',session:'unchecked',live:true});
+  assert.deepEqual(result,{status:'configured',session:'verified',signed_in:true,live:true});
   assert.match(prompt,/real money/i);
   assert.match(prompt,/without.*confirm/i);
   assert.equal(prompt.split('Type LIVE').length,2);
